@@ -26,7 +26,8 @@ pub const DOCUMENTS: &str = "The Witcher 3";
 /// adds to them. Add an entry for a new build once it is verified, and keep the old one while quen still supports it.
 pub const KNOWN_BUILDS: &str = "\
     steam 2df765398a3d1f165db418271be7200178320a4466817379f2fa0dc0001fb101 5.01 (Steam build 25773555); \
-    steam 05948d7238e1c9620a1cb9b3125520f1c143ce04a8e5718a3735120c37d7bae0 5.0.0.1090142 (Steam build 26238013)";
+    steam 05948d7238e1c9620a1cb9b3125520f1c143ce04a8e5718a3735120c37d7bae0 5.0.0.1090142 (Steam build 26238013); \
+    steam 6d0d60127b4fdd9b06d7f4027350bcb2386c1d4b3369424bb41b5510ed5fa534 5.0.0.1145604 (Steam build 26940956)";
 
 /// Whether `dir` is the game folder: its `bin\x64_dx12` holds `game_exe`.
 pub fn is_game_dir(dir: &Path, game_exe: &str) -> bool {

@@ -122,9 +122,9 @@ pub fn tools() -> Vec<Value> {
                 keeps its default and the function still runs. Not journaled, as game_console's lines aren't: what it \
                 changes taints no save in quen's records. Refused, nothing run: wrong token, the user has the \
                 controls, quen's state not gameplay or photo mode, a line it can't read, an older package (with \
-                needs), the exe not the ASI's build (from quen-w3 0.1.19 Steam build 26238013, before 5.01) or the \
-                executor's entry bytes not that build's (game_text), no exec function of \
-                that name taking these arguments. Failed: no reply within 5 s.",
+                needs), the exe not the ASI's build (from quen-w3 0.1.20 5.02; 0.1.19 build 26238013; before 5.01) or \
+                the executor's entry bytes not that build's (game_text), no exec function of that name taking these \
+                arguments. Failed: no reply within 5 s.",
             "inputSchema": schema(json!({
                 "line": {"type": "string", "description": "name or name(arg, ...), e.g. npcavoidpreset(2)"},
             }), &["line"]),
