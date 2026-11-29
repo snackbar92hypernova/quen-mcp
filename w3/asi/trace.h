@@ -69,16 +69,18 @@ using D = double;
 // completed (W3Trace, from W3BoneFix: unfenced zones closed early on uncached reads).
 #define W3_ZONE_FENCE() _mm_lfence()
 
-// The build every RVA here and in hooks.inc is for: witcher3.exe Steam build 26238013's PE stamp (5.01's: 0x6AC555A3).
-// FUN_ and DAT_ addresses in the [O] notes below are 5.01's, where they were observed.
-constexpr uint32_t kTimeDateStamp = 0x6ADFBD7A;
+// The build every RVA here and in hooks.inc is for: witcher3.exe 5.02's PE stamp, Steam build 26940956 (build
+// 26238013's: 0x6ADFBD7A; 5.01's: 0x6AC555A3). FUN_ and DAT_ addresses in the [O] notes below are 5.01's, where they
+// were observed.
+constexpr uint32_t kTimeDateStamp = 0x6B070671;
 constexpr int kRingSlowUs = 20;  // RenderRing_Alloc calls at least this slow get a zone of their own (W3Trace's default)
-// [O] (W3Trace, re/cpu_pt_main.md) the global holding the GpuApi pointer whose +0x31b71ac is the engine's fence-wait time
-// (5.01: 0x5a58ef8)
-constexpr uintptr_t kEngineFenceRva = 0x5a56ef8;
+// [O] (W3Trace, re/cpu_pt_main.md) the global holding the GpuApi pointer whose +0x2e771ac is the engine's fence-wait time
+// (build 26238013: 0x5a56ef8, +0x31b71ac; 5.01: 0x5a58ef8, +0x31b71ac)
+constexpr uintptr_t kEngineFenceRva = 0x5ad38e8;
 // [O] (W3Trace) return addresses of the three calls to JobCounter_Wait in Render_FrameTaskGraph's end-of-frame join
-// (0x1d321a0: calls at 0x1d330a4 / 0x1d330c2 / 0x1d330f4, E8 to 0x1d53270; 5.01: 0x1d335a9, 0x1d335c7, 0x1d335f9).
-constexpr uintptr_t kJoinRets[3] = {0x1d330a9, 0x1d330c7, 0x1d330f9};
+// (0x1d3e4d0: calls at 0x1d3f3e4 / 0x1d3f402 / 0x1d3f434, E8 to 0x1d5f610; build 26238013: 0x1d330a9, 0x1d330c7,
+// 0x1d330f9; 5.01: 0x1d335a9, 0x1d335c7, 0x1d335f9).
+constexpr uintptr_t kJoinRets[3] = {0x1d3f3e9, 0x1d3f407, 0x1d3f439};
 
 static uintptr_t g_base, g_image_size;  // the image the RVAs and job-name pointers refer to
 static std::atomic<bool> g_live;        // Tracy started: wrappers record; before that they only forward
@@ -127,8 +129,8 @@ static std::atomic<int> g_dispatchers;
 #define W3_HOOK(NAME, RVA, BYTES, SIG, KIND) W3_HOOK_##KIND(NAME, SIG)
 #include "hooks.inc"
 #undef W3_HOOK
-// W3BoneFix.asi swaps GetCustomBoneMatrix 0x1CABAB0..0x1CABB6F through its vtable slot (hooks.tsv 0x37AC6F0).
-#define W3_HOOK(NAME, RVA, BYTES, SIG, KIND) static_assert(RVA + 16 <= 0x1CABAB0 || RVA >= 0x1CABB70, #NAME);
+// W3BoneFix.asi swaps GetCustomBoneMatrix 0x1CB5E60..0x1CB5F1F through its vtable slot (hooks.tsv 0x3821420).
+#define W3_HOOK(NAME, RVA, BYTES, SIG, KIND) static_assert(RVA + 16 <= 0x1CB5E60 || RVA >= 0x1CB5F20, #NAME);
 #include "hooks.inc"
 #undef W3_HOOK
 
@@ -215,12 +217,12 @@ static void NameThread(const char* role) {
 }
 
 // The engine's own timing of the main thread's fence wait, read where CGame_Tick stores it (float at
-// [image+kEngineFenceRva]+0x31b71ac, per W3Trace's agent C; units not established). false if unreadable.
+// [image+kEngineFenceRva]+0x2e771ac, per W3Trace's agent C; units not established). false if unreadable.
 static bool EngineFenceWait(float* out) {
   __try {
     const uintptr_t p = *reinterpret_cast<const uintptr_t*>(g_base + kEngineFenceRva);
     if (!p) return false;
-    *out = *reinterpret_cast<const float*>(p + 0x31b71ac);
+    *out = *reinterpret_cast<const float*>(p + 0x2e771ac);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
@@ -474,11 +476,11 @@ static void GpuCtx_Close_probe(bool post, const U* a, U, uintptr_t, tracy::Scope
   SetZoneText(zone, "barriers %u", n);
 }
 
-// [O] FUN_141f22b70(table) = RTShaderTable::Create: rebuilds when table+0x58 != frame DAT_145c92ae8 (here 0x5c90ae8).
+// [O] FUN_141f22b70(table) = RTShaderTable::Create: rebuilds when table+0x58 != frame DAT_145c92ae8 (here 0x5d061d8).
 static void RTSBT_Build_probe(bool post, const U* a, U, uintptr_t, tracy::ScopedZone* zone) {
   int32_t built, now, chunks = 0, extra = -1, chunks2 = 0;
   uint8_t per = 0;
-  if (post || !ReadAt(a[0] + 0x58, &built) || !ReadAt(g_base + 0x5c90ae8, &now) || built == now) return;
+  if (post || !ReadAt(a[0] + 0x58, &built) || !ReadAt(g_base + 0x5d061d8, &now) || built == now) return;
   ReadAt(a[0] + 0x32, &per);
   ReadAt(a[0] + 0x198, &chunks);
   ReadAt(a[0] + 0x19c, &extra);
@@ -496,7 +498,7 @@ static void RTCull_ProximityWalk_probe(bool post, const U* a, U, uintptr_t, trac
   SetZoneText(zone, "records %u", n);
 }
 
-// [O] FUN_141cd6ca0(desc): writes (kinds != 3, or all with DAT_14514cd40, here 0x514ad90) x desc+0x14 x desc+0x20
+// [O] FUN_141cd6ca0(desc): writes (kinds != 3, or all with DAT_14514cd40, here 0x51c7300) x desc+0x14 x desc+0x20
 // entries per ring.
 static void RTQueue_PushReady_probe(bool post, const U* a, U, uintptr_t, tracy::ScopedZone* zone) {
   uintptr_t kinds;
@@ -505,7 +507,7 @@ static void RTQueue_PushReady_probe(bool post, const U* a, U, uintptr_t, tracy::
   int32_t kind;
   if (post || !ReadAt(a[0], &kinds) || !ReadAt(a[0] + 8, &nk) || !ReadAt(a[0] + 0x14, &nb) || !ReadAt(a[0] + 0x20, &nc))
     return;
-  ReadAt(g_base + 0x514ad90, &all);
+  ReadAt(g_base + 0x51c7300, &all);
   for (uint32_t i = 0; i < nk && i < 64; ++i) k += ReadAt(kinds + 4 * i, &kind) && (kind != 3 || all);
   const int64_t entries = int64_t{k} * nb * nc;
   Count(kQueueEntries, entries);
@@ -584,14 +586,14 @@ static DWORD WINAPI Start(void*) {
 }
 
 // From DllMain, only when Triggered(), before the engine runs any hooked function [I: the loader loads ASIs at process
-// start]: the exe must be build 26238013 (its PE stamp), and each function's entry bytes hooks.inc's (or another hook's
+// start]: the exe must be 5.02 (its PE stamp), and each function's entry bytes hooks.inc's (or another hook's
 // jmp, chained over). The matching ones are hooked; then Tracy starts on its own thread (it starts threads and sleeps).
 static void Init() {
   g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_base + reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base)->e_lfanew);
   g_image_size = nt->OptionalHeader.SizeOfImage;
   if (nt->FileHeader.TimeDateStamp != kTimeDateStamp) {
-    Log("tracy: REFUSED: the exe's TimeDateStamp is 0x%08X, not witcher3.exe build 26238013's 0x%08X: nothing hooked, "
+    Log("tracy: REFUSED: the exe's TimeDateStamp is 0x%08X, not witcher3.exe 5.02's 0x%08X: nothing hooked, "
         "no Tracy", nt->FileHeader.TimeDateStamp, kTimeDateStamp);
     return;
   }

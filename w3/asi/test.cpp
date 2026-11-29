@@ -15,7 +15,7 @@
 // Tracy (trace.h), each hook's entry bytes planted at its RVA first (Plant):
 //   tracy-stamp    full trigger (W3_QUEN_TRACY=1, token, pid) in this exe, whose PE stamp isn't the game's: refused,
 //                  dormant
-//   mkhost         writes tracyhost.exe: this exe with witcher3.exe build 26238013's PE stamp, for the modes below
+//   mkhost         writes tracyhost.exe: this exe with witcher3.exe 5.02's PE stamp, for the modes below
 //   tracy-none     tracyhost.exe, no variable at all: dormant
 //   tracy-token    a token and pid, no trigger (a plain quen launch): dormant
 //   tracy-notoken  W3_QUEN_TRACY=1 without a token: dormant
@@ -885,7 +885,7 @@ static const Site kSites[] = {
 #undef W3_HOOK
 };
 alignas(4096) static uint8_t g_image[0x2900000];
-constexpr uint32_t kGameStamp = 0x6ADFBD7A;  // witcher3.exe build 26238013's PE stamp (trace.h kTimeDateStamp)
+constexpr uint32_t kGameStamp = 0x6B070671;  // witcher3.exe 5.02's PE stamp (trace.h kTimeDateStamp)
 constexpr uint64_t kSignalAdd = 0x10;
 
 static uint8_t* At(uint32_t rva) {
@@ -1153,9 +1153,11 @@ static void PlantExec() {
   uint8_t* p = At(kRemoteConsole_RunCommandRva);
   CHECK(p != nullptr);
   memcpy(p, kRemoteConsole_RunCommandBytes, 16);
-  uint8_t rest[] = {0, 0, 0, 0, 0x48, 0x83, 0xc4, 0x78, 0x41, 0x5e, 0x5d, 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};
+  // 5.02's entry stores rbx, rsi and rdi in the caller's home slots; its 16th byte starts `mov [rsp+0x20], r12`, which
+  // the rest completes. Nothing to undo: then mov rax, FakeRun; jmp rax.
+  uint8_t rest[] = {0x89, 0x64, 0x24, 0x20, 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};
   const uint64_t target = reinterpret_cast<uint64_t>(&FakeRun);
-  memcpy(rest + 13, &target, 8);
+  memcpy(rest + 6, &target, 8);
   memcpy(p + 16, rest, sizeof rest);
   DWORD old;
   CHECK(VirtualProtect(p, 64, PAGE_EXECUTE_READWRITE, &old));
@@ -1173,7 +1175,7 @@ static void ExecMode() {
   const std::string npcavoid = R"({"id":1,"ttl_ms":5000,"verb":"exec","function":"npcavoid"})";
   if (!host) {
     const std::string got = ExecReply(h, npcavoid);
-    CHECK(got.starts_with(R"({"id":1,"ok":false,"text":"refused: the exe's PE stamp is 0x)") && Has(got, "not witcher3.exe build 26238013's"));
+    CHECK(got.starts_with(R"({"id":1,"ok":false,"text":"refused: the exe's PE stamp is 0x)") && Has(got, "not witcher3.exe 5.02's"));
     if (!Has(got, "PE stamp")) printf("  %s\n", got.c_str());
     CHECK(g_exec_calls == 0);
     return;
@@ -1204,7 +1206,7 @@ static void ExecMode() {
   uint8_t* entry = At(kRemoteConsole_RunCommandRva);
   entry[0] = 0xe9;
   got = ExecReply(h, npcavoid);
-  CHECK(Has(got, R"("ok":false,"text":"refused: the console executor's 16 entry bytes (RVA 0x24DBA50) are e9 8b c4 55)"));
+  CHECK(Has(got, R"("ok":false,"text":"refused: the console executor's 16 entry bytes (RVA 0x24ED0F0) are e9 89 5c 24)"));
   if (!Has(got, "entry bytes")) printf("  %s\n", got.c_str());
   entry[0] = 0x48;
   CHECK(ExecReply(h, npcavoid).starts_with(R"({"id":1,"ok":true,)"));
