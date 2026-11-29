@@ -21,7 +21,7 @@ The same tools serve more than testing:
 - **Development:** an agent can drive a mod's build-and-try loop beside the modder's other tools: stage a new build, relaunch at the same spot, switch the mod through its own exec functions, and read what the game does.
 - **Troubleshooting:** it can narrow down a mod list's conflicts, or a sudden loss of frame rate, boot by boot, parking a different set of mods each time, with every loadout and its measurements recorded.
 
-quen supports one game: The Witcher 3 (DX12, Steam build 26238013 or 5.01) on Windows. Its core logic is game-neutral.
+quen supports one game: The Witcher 3 (DX12, 5.02 / Steam build 26940956, Steam build 26238013 or 5.01) on Windows. Its core logic is game-neutral.
 
 ## Principles
 
@@ -251,7 +251,7 @@ The command-channel protocol and the game-state source are defined in the core, 
 
 ## Status
 
-- **Early access.** quen is 0.1.34; its in-game package is quen-w3 0.1.19.
+- **Early access.** quen is 0.1.34; its in-game package is quen-w3 0.1.20.
 - **One test machine.** Built and tested on one PC: The Witcher 3 5.01, Steam, DX12, on Windows, with one GPU and one display. GOG copies are untested: their exe counts as an unknown build.
 - **Clients.** Claude Code is the client quen is built and tested with. VS Code, Cursor and Gemini CLI pass the protocol checks with the official MCP tools, but haven't been tried with a model. Codex CLI works with `quen serve --stay` started in a terminal first; tested with real Codex CLI (a launch, in-game calls, closing Codex mid-session), with Codex's approvals set so only the launch asks.
 - **Not yet checked:**

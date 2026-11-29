@@ -71,6 +71,32 @@ const PINS: &[Pin] = &[
         sha256: "3b52cc9c77f4e4604a1814158342a4e830cd39134e5128abd10ddbd63e60f53b",
         exact: false,
     },
+    // 0.1.20: the ASI's exe addresses (Tracy hooks, the exec verb's console executor) are 5.02's, Steam build 26940956,
+    // not build 26238013's (hooks.inc, trace.h); its quen.ws is 0.1.18's and its HUD bundle 0.1.16's, byte for byte.
+    Pin {
+        file: PACKAGE_ASI,
+        version: "quen-w3 0.1.20",
+        sha256: "36d568f84a745006a3442d0e1e4d291f0cf595a76832bf5db0ae3c7e3fbca20f",
+        exact: true,
+    },
+    Pin {
+        file: PACKAGE_SCRIPT,
+        version: "quen-w3 0.1.20",
+        sha256: "5e13694065b6c00fc4fa49a190116480a540569bc611c3ac419e1c7cf5196997",
+        exact: true,
+    },
+    Pin {
+        file: PACKAGE_HUD[0],
+        version: "quen-w3 0.1.20",
+        sha256: "7592bfafef3c54ff258940f0c732a47e90903b3c4e5e74537a858d7269a1f2c1",
+        exact: true,
+    },
+    Pin {
+        file: PACKAGE_HUD[1],
+        version: "quen-w3 0.1.20",
+        sha256: "7d05a5ee2297d231e71afe10a567a499ff23d78a769d5fa2df01804d120dab7c",
+        exact: true,
+    },
     // 0.1.19: the ASI's exe addresses (Tracy hooks, the exec verb's console executor) are Steam build 26238013's, not
     // 5.01's (hooks.inc, trace.h); its quen.ws is 0.1.18's and its HUD bundle 0.1.16's, byte for byte.
     Pin {
@@ -383,7 +409,7 @@ const PINS: &[Pin] = &[
     // Exact: a renderdoc launch swaps out only this file, and its end must give back the same bytes.
     Pin {
         file: INTERPOSER,
-        version: "NVIDIA Streamline 2.14.1.0, signed production build (5.01; unchanged in build 26238013)",
+        version: "NVIDIA Streamline 2.14.1.0, signed production build (5.01; unchanged in build 26238013 and 5.02)",
         sha256: "8c87c9499461da561edd529aa9bf7831d67d7b94ebb1c1a5ed54ef4934e1ea4c",
         exact: true,
     },
@@ -613,9 +639,9 @@ pub(crate) const GAME: Dep = Dep {
     name: "The Witcher 3 (DX12)",
     required: true,
     enables: "every session and in-game tool",
-    how_to_get: "The Witcher 3: Wild Hunt from Steam or GOG, at a build quen knows: Steam build 26238013 (the one \
-        quen-w3 0.1.19's exe addresses are for) or 5.01; with Steam, set its Properties > Updates to 'Only update \
-        this game when I launch it'. quen_setup records where it is.",
+    how_to_get: "The Witcher 3: Wild Hunt from Steam or GOG, at a build quen knows: 5.02, Steam build 26940956 (the \
+        one quen-w3 0.1.20's exe addresses are for), Steam build 26238013 or 5.01; with Steam, set its Properties > \
+        Updates to 'Only update this game when I launch it'. quen_setup records where it is.",
     check: game,
 };
 
@@ -651,7 +677,8 @@ pub(crate) const PACKAGE: Dep = Dep {
         x, y from a box around an actor's body; from quen-w3 0.1.15, the lasting status line in a test session's game and \
         its 0.5 s hide before captures and windows; from quen-w3 0.1.16, that line in the game's HUD where it is drawn; \
         from quen-w3 0.1.17, game_freecam; from quen-w3 0.1.18, world_frame under the free camera; from quen-w3 \
-        0.1.19, profiler tracy:NAME and game_exec on Steam build 26238013 (up to quen-w3 0.1.18: on 5.01 only)",
+        0.1.20, profiler tracy:NAME and game_exec on 5.02, Steam build 26940956 (quen-w3 0.1.19: on Steam build \
+        26238013 only; up to 0.1.18: on 5.01 only)",
     how_to_get: "quen-w3-<version>.zip from the GitHub Releases of quen-mcp, unzipped into the game folder: \
         bin\\x64_dx12\\W3Quen.asi and Mods\\modQuen. Move an old Mods\\modQuen and any Mods\\modQuenRpc to the \
         Recycle Bin first. It needs the Witcher Native Bridge.",
@@ -2661,7 +2688,13 @@ mod tests {
             .iter()
             .filter(|p| {
                 p.file == PACKAGE_ASI
-                    && !["quen-w3 0.1.17", "quen-w3 0.1.18", "quen-w3 0.1.19"].contains(&p.version)
+                    && ![
+                        "quen-w3 0.1.17",
+                        "quen-w3 0.1.18",
+                        "quen-w3 0.1.19",
+                        "quen-w3 0.1.20",
+                    ]
+                    .contains(&p.version)
             })
             .map(|p| p.version)
             .collect();
