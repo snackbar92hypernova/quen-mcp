@@ -26,7 +26,7 @@ use crate::{profile, relocate, w3, win};
 
 /// The keys `values` may set: every config key but the Python harness's (`harness`, `python`), the game's image name
 /// (`game_exe`) and the capture test switch (`force_duplication`).
-const SETTABLE: [&str; 19] = [
+const SETTABLE: [&str; 20] = [
     "data_root",
     "capture_root",
     "game_dir",
@@ -44,6 +44,7 @@ const SETTABLE: [&str; 19] = [
     "redkit",
     "renodx_build",
     "ngfx_args",
+    "ngfx_capture_args",
     "known_builds",
     "capture_budget_gb",
 ];
@@ -67,9 +68,10 @@ const PATHS: [&str; 14] = [
 ];
 
 /// The settable keys that are values rather than paths or tools: quen_setup lists them under `values`.
-const VALUES: [&str; 4] = [
+const VALUES: [&str; 5] = [
     "renodx_build",
     "ngfx_args",
+    "ngfx_capture_args",
     "known_builds",
     "capture_budget_gb",
 ];
@@ -784,12 +786,12 @@ pub fn tool() -> Value {
             row each, with source, confirmed (the config names it), status (configured; configured_missing: named \
             but not there or not usable now; found_not_configured: detected or a default; not_found, with \
             how_to_get), problem and candidates (every one found: quen never picks). The reshade row has no key. \
-            values: renodx_build, ngfx_args, known_builds, capture_budget_gb. First use: show the user the \
-            unconfirmed rows, defaults filled in, and ask once; several candidates: ask which. GOG is untested: tell \
-            the user its note first. When the user installed a tool, run it again and confirm its new rows the same \
-            way. Then call with values (every one agreed) and user_ok: true: each is checked as quen_doctor checks \
-            it, and any problem is refused with nothing written. reloaded / applies: whether every connection uses \
-            the new config now (no reconnect), or when it will (after a live session ends). licence: REDkit's \
+            values: renodx_build, ngfx_args, ngfx_capture_args, known_builds, capture_budget_gb. First use: show the \
+            user the unconfirmed rows, defaults filled in, and ask once; several candidates: ask which. GOG is \
+            untested: tell the user its note first. When the user installed a tool, run it again and confirm its new \
+            rows the same way. Then call with values (every one agreed) and user_ok: true: each is checked as \
+            quen_doctor checks it, and any problem is refused with nothing written. reloaded / applies: whether every \
+            connection uses the new config now (no reconnect), or when (after a live session ends). licence: REDkit's \
             licence dialog.",
         "inputSchema": {
             "type": "object",
@@ -815,6 +817,7 @@ pub fn tool() -> Value {
                         "redkit": s("The Witcher 3 REDkit's folder (bin\\x64_RedKit\\wcc_lite.exe in it)"),
                         "renodx_build": s("with renodx_addon: the .addon64 a launch requires installed"),
                         "ngfx_args": s("arguments for every ngfx launch, never --platform"),
+                        "ngfx_capture_args": s("arguments for every ngfx-capture.exe launch, after quen's own (--diagnostic-mode)"),
                         "known_builds": s("verified game builds: '<steam|gog> <sha256> <label>', ';' between"),
                         "capture_budget_gb": s("GB of captures before quen warns: a number above 0"),
                     },
@@ -976,7 +979,7 @@ mod tests {
             "quen doesn't search for it: the user names it"
         );
         assert_eq!(path(&f, "reshade")["status"], "not_found");
-        let budget = &f["values"].as_array().unwrap()[3];
+        let budget = &f["values"].as_array().unwrap()[4];
         assert_eq!(
             (&budget["key"], &budget["value"], &budget["source"]),
             (&json!("capture_budget_gb"), &json!("20"), &json!("default"))
@@ -1322,6 +1325,7 @@ mod tests {
         let cfg = t.0.join("config.toml");
         let sha = quen_core::journal::sha256_hex(b"a synthetic build");
         let values = json!({"capture_budget_gb": "35", "ngfx_args": "--architecture \"X Y\" --metric-set-id 0",
+                            "ngfx_capture_args": "--diagnostic-mode",
                             "known_builds": format!("gog {sha} synthetic (GOG)")});
         let args = json!({"values": values, "user_ok": true});
         let f = fields(run(&args, OnDisk::at(cfg.clone()).unwrap(), &nothing));
@@ -1337,6 +1341,10 @@ mod tests {
         assert_eq!(value("renodx_build")["source"], Value::Null);
         let config = config::parse(&fs::read_to_string(&cfg).unwrap(), &cfg).unwrap();
         assert_eq!(config.capture_budget_gb(), 35.0);
+        assert_eq!(
+            config.ngfx_capture_args.as_deref(),
+            Some("--diagnostic-mode")
+        );
     }
 
     /// A new data_root would strand a session's journal in the old one, so it is refused while there is one;

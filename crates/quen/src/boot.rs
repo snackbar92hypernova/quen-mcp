@@ -1270,7 +1270,7 @@ pub(crate) fn reason(done: &Done) -> String {
 
 /// The exit code ngfx-capture's launcher logs for the game ("Launched process exited with code 3221225477; ...", boot
 /// 289), its last one.
-fn exit_code(log: &str) -> Option<u32> {
+pub(crate) fn exit_code(log: &str) -> Option<u32> {
     const AT: &str = "exited with code ";
     let rest = &log[log.rfind(AT)? + AT.len()..];
     rest[..rest
@@ -1281,7 +1281,7 @@ fn exit_code(log: &str) -> Option<u32> {
 }
 
 /// An exit code in decimal and hex, with its name when it is one of [`NTSTATUS`].
-fn code_text(code: u32) -> String {
+pub(crate) fn code_text(code: u32) -> String {
     match NTSTATUS.iter().find(|(c, _)| *c == code) {
         Some((_, name)) => format!("{code} ({code:#X}, {name})"),
         None => format!("{code} ({code:#X})"),
@@ -1301,7 +1301,7 @@ fn reshade_log(bin: &Path, launched: SystemTime) -> Option<String> {
 /// A failed launch's `game_text`: the last line of the session's game.log (the launched process's output) and the
 /// ERROR lines of this launch's ReShade.log, the last two of them, paths under the user's folder as %USERPROFILE%, cut
 /// to [`LOG_TEXT_MAX`] characters. None when neither has one.
-fn log_text(game_log: Option<&str>, reshade: Option<&str>) -> Option<String> {
+pub(crate) fn log_text(game_log: Option<&str>, reshade: Option<&str>) -> Option<String> {
     let trim = |l: &str| {
         l.trim_matches(|c: char| c.is_whitespace() || c.is_control())
             .to_owned()

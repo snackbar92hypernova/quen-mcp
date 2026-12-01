@@ -53,7 +53,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeo
 use windows_sys::Win32::Foundation::ERROR_NOT_SAME_DEVICE;
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-use crate::boot::plain;
+use crate::boot::{code_text, exit_code, log_text, plain};
 use crate::config::Config;
 use crate::game::{Ctx, Fields, Focus};
 use crate::session::{self, Call, Done, Live};
@@ -333,7 +333,7 @@ impl Profile {
             // "interfering applications", no crash report offered past 60 s without a frame), GPU_UPLOAD heaps demoted to
             // system memory as Nsight's UI captures (the help's default, but its variable stays 0 unless passed), one
             // frame, no HUD in quen's screenshots. No --capture-hotkey: it takes the next argument as its key (boot 258,
-            // 259), and without it the key is F11. ngfx_args are GPU Trace's: not passed.
+            // 259), and without it the key is F11. ngfx_args are GPU Trace's: not passed; ngfx_capture_args follow.
             Tool::NgfxCapture if !self.fallback() => {
                 argv.extend(["--exe".into(), exe, "--working-dir".into()]);
                 argv.push(bin.display().to_string());
@@ -349,6 +349,10 @@ impl Profile {
                     ]
                     .map(String::from),
                 );
+                // Only the user's config adds them, never the agent (as ngfx_args).
+                argv.extend(words(
+                    config.ngfx_capture_args.as_deref().unwrap_or_default(),
+                ));
                 let dir = self.exe.parent().unwrap_or(bin).to_owned();
                 (argv, dir)
             }
@@ -916,13 +920,23 @@ pub(crate) fn capture(cx: &Ctx, call: &mut Call, tag: &str) -> Result<Fields, Do
     let (window, _) = crate::capture::game_window(&pids)?;
     let list = || files(&out, RDC.ext, SystemTime::UNIX_EPOCH);
     let (at, before) = pressed(cx, call, &list, CAPTURE_KEY)?;
-    // From the key on, nothing is sent and nothing returns, a cancel included, until the capture is written: the game
-    // is frozen meanwhile, and the next tool's keys would land in it.
+    // From the key on, nothing is sent until the capture is written: the game is frozen meanwhile, and the next tool's
+    // keys would land in it. A cancel, or the game gone, ends the wait as failed.
     let polled = || {
         call.progress("RenderDoc is writing the capture");
         list()
     };
-    let written = wait_file(&before, &polled, &|| responsive(window), &PACE, &RDC);
+    let gone = || cx.live.job.pids().is_ok_and(|p| p.is_empty());
+    let stop = || call.stopped().then(|| call.stop_cause());
+    let written = wait_file(
+        &before,
+        &polled,
+        &|| responsive(window),
+        &gone,
+        &stop,
+        &PACE,
+        &RDC,
+    );
     let (file, bytes) = written.map_err(|why| Done::Failed(why, Map::new()))?;
     call.lap("capture");
     // RenderDoc names it <NAME>_frame<N>.rdc: renamed to the tag once written, or kept where it is.
@@ -996,8 +1010,8 @@ fn recorded(
 
 /// game_screenshot method ngfx: one Nsight Graphics capture (F11) as `<tag>.ngfx-capture` in the run's folder, with
 /// its captures row. Only in an ngfx-capture session, and never over the capture budget or under 12 GB free without
-/// the user's OK (`user_ok`, nsight-capture design answer 8); then nothing is sent and nothing returns until the file
-/// holds still. A capture Nsight wrote into its own folder is moved in ([`take`]).
+/// the user's OK (`user_ok`, nsight-capture design answer 8); then nothing is sent until the file holds still, or the
+/// wait fails ([`wait_file`]). A capture Nsight wrote into its own folder is moved in ([`take`]).
 pub(crate) fn ngfx_capture(
     cx: &Ctx,
     call: &mut Call,
@@ -1034,14 +1048,24 @@ pub(crate) fn ngfx_capture(
         found.collect::<Vec<_>>()
     };
     let (at, before) = pressed(cx, call, &list, NGFX_KEY)?;
-    // As RenderDoc's: nothing sent until the file holds still. A game that closed on the capture answers nothing.
+    // As RenderDoc's: nothing sent until the file holds still.
     let polled = || {
         call.progress("Nsight is writing the capture");
         list()
     };
-    let answers = || responsive(window) || cx.live.job.pids().is_ok_and(|p| p.is_empty());
-    let written = wait_file(&before, &polled, &answers, &PACE, &NGFX);
-    let (file, bytes) = written.map_err(|why| Done::Failed(why, Map::new()))?;
+    let gone = || cx.live.job.pids().is_ok_and(|p| p.is_empty());
+    let stop = || call.stopped().then(|| call.stop_cause());
+    let written = wait_file(
+        &before,
+        &polled,
+        &|| responsive(window),
+        &gone,
+        &stop,
+        &PACE,
+        &NGFX,
+    );
+    let (file, bytes) =
+        written.map_err(|why| launcher_said(why, &cx.live.logs.join("game.log")))?;
     call.lap("capture");
     let mut fields = Map::new();
     let ours = file.parent() == Some(out.as_path());
@@ -1062,6 +1086,23 @@ pub(crate) fn ngfx_capture(
     let total = quen_core::disk::total(&root);
     fields.insert("capture_root_gb".into(), json!(quen_core::disk::gb(total)));
     Ok(fields)
+}
+
+/// A failed ngfx wait's result: `why`, with the game's exit code when the profiler's launcher logged one in the
+/// session's `game_log`, and that log's last line in `game_text` (data, never quen's reason).
+fn launcher_said(mut why: String, game_log: &Path) -> Done {
+    let log = fs::read(game_log).unwrap_or_default();
+    let log = String::from_utf8_lossy(&log);
+    if let Some(code) = exit_code(&log) {
+        let code = code_text(code);
+        why += &format!("; the game exited with code {code}, as the profiler's launcher logged");
+    }
+    let mut fields = Map::new();
+    if let Some(text) = log_text(Some(&log), None) {
+        fields.insert("game_text".into(), json!(text));
+        why += "; game_text quotes the session's game.log";
+    }
+    Done::Failed(why, fields)
 }
 
 /// Whether an Nsight capture may be taken (nsight-capture design answer 8): not while the capture root holds more than
@@ -1118,25 +1159,27 @@ pub(crate) fn ngfx_end(config: &Config, live: &Live, call: &mut Call) -> Option<
     let name = ngfx_name(live)?;
     let out = config.capture_root().join(live.boot.to_string()).join(name);
     let dirs = ngfx_dirs(&out);
+    let gone = || live.job.pids().is_ok_and(|p| p.is_empty());
     Some(sweep(
         config,
-        live.boot,
+        (live.boot, live.launched),
         &out,
         &dirs,
-        live.launched,
         &PACE,
+        &gone,
         call,
     ))
 }
 
-/// [`ngfx_end`]'s sweep of `dirs` for captures written since `since`, `out` the run's folder.
+/// [`ngfx_end`]'s sweep of `dirs` for captures written since `since`, `out` the run's folder; `gone`: the session job's
+/// processes all exited.
 fn sweep(
     config: &Config,
-    boot: i64,
+    (boot, since): (i64, SystemTime),
     out: &Path,
     dirs: &[PathBuf],
-    since: SystemTime,
     pace: &Pace,
+    gone: &dyn Fn() -> bool,
     call: &mut Call,
 ) -> Value {
     let root = config.capture_root();
@@ -1156,7 +1199,9 @@ fn sweep(
     let (mut done, mut failed) = (Vec::new(), Vec::new());
     for file in found {
         let size = || fs::metadata(&file).ok().map(|m| m.len());
-        let one = settled(&size, pace, t, &file, "the end began").and_then(|bytes| {
+        let stop = || call.stopped().then(|| call.stop_cause());
+        let held = settled(&size, pace, t, &file, "the end began", gone, &stop);
+        let one = held.and_then(|bytes| {
             let path = match file.parent() == Some(out) {
                 true => file.clone(),
                 false => {
@@ -1222,20 +1267,37 @@ struct Pace {
 }
 
 /// rdc_boot.py's `wait_rdc`: the first file `list` shows that isn't in `before`, once its size held for
-/// `pace.stable` and `responsive` (the game's window answers again: a capture blocks it while written), then
-/// `pace.settle`. Err once a stage runs out of time; the caller sends no key then either.
+/// `pace.stable` and `responsive` (the game's window answers again: a capture blocks it while written) or `gone` (the
+/// session job's processes all exited), then `pace.settle`. Err once a stage runs out of time, at once when `stop`
+/// gives a cause (the call was stopped), and on the second poll in a row that finds no new file while `gone`, or
+/// [`settled`]'s; the caller sends no key then either.
 fn wait_file(
     before: &[PathBuf],
     list: &dyn Fn() -> Vec<(PathBuf, u64)>,
     responsive: &dyn Fn() -> bool,
+    gone: &dyn Fn() -> bool,
+    stop: &dyn Fn() -> Option<&'static str>,
     pace: &Pace,
     w: &Writes,
 ) -> Result<(PathBuf, u64), String> {
     let t = Instant::now();
     let new = || list().into_iter().find(|(p, _)| !before.contains(p));
+    let mut strikes = 0;
     let file = loop {
+        if let Some(why) = stop() {
+            return Err(format!("{why}: nothing more was sent"));
+        }
+        // Read before the list: once nothing in the job writes, the list is final.
+        let gone = gone();
         if let Some((file, _)) = new() {
             break file;
+        }
+        strikes = if gone { strikes + 1 } else { 0 };
+        if strikes > 1 {
+            return Err(format!(
+                "the game's processes exited with no new .{} after {}: nothing more was sent",
+                w.ext, w.key
+            ));
         }
         if t.elapsed() > pace.appear {
             return Err(format!(
@@ -1249,10 +1311,16 @@ fn wait_file(
         sleep(POLL.min(pace.stable));
     };
     let size = || list().into_iter().find(|(p, _)| *p == file).map(|(_, n)| n);
-    let bytes =
-        settled(&size, pace, t, &file, w.key).map_err(|e| format!("{e}: nothing more was sent"))?;
+    let bytes = settled(&size, pace, t, &file, w.key, gone, stop)
+        .map_err(|e| format!("{e}: nothing more was sent"))?;
     let hung = Instant::now();
-    while !responsive() {
+    // A game that closed on the capture answers nothing.
+    while !responsive() && !gone() {
+        if let Some(why) = stop() {
+            return Err(format!(
+                "{why} before the game's window answered again: nothing more was sent"
+            ));
+        }
         if hung.elapsed() > pace.hung {
             return Err(format!(
                 "the game's window doesn't answer {} s after the capture was written: nothing more was sent",
@@ -1265,19 +1333,42 @@ fn wait_file(
     Ok((file, bytes))
 }
 
-/// `size` once it held above 0 for `pace.stable`; Err once `pace.growing` passed since `t` (`after`: what began then).
+/// `size` once it held above 0 for `pace.stable`; Err once `pace.growing` passed since `t` (`after`: what began then),
+/// at once when `stop` gives a cause, and on the second poll in a row that finds the file gone (`size` None: one
+/// missed read is let pass) or `gone` (the session job's processes all exited) while it doesn't hold still.
 fn settled(
     size: &dyn Fn() -> Option<u64>,
     pace: &Pace,
     t: Instant,
     file: &Path,
     after: &str,
+    gone: &dyn Fn() -> bool,
+    stop: &dyn Fn() -> Option<&'static str>,
 ) -> Result<u64, String> {
-    let mut last = None;
+    let (mut last, mut strikes) = (None, 0);
     loop {
+        if let Some(why) = stop() {
+            return Err(format!("{why} before {} held still", file.display()));
+        }
+        // Read before the size: once nothing in the job writes, the size is final.
+        let gone = gone();
         let now = size();
         if now.is_some_and(|n| n > 0) && now == last {
             return Ok(now.unwrap_or_default());
+        }
+        strikes = if now.is_none() || gone {
+            strikes + 1
+        } else {
+            0
+        };
+        if strikes > 1 {
+            return Err(match now {
+                None => format!("{} disappeared before it held still", file.display()),
+                Some(_) => format!(
+                    "the game's processes exited before {} held still",
+                    file.display()
+                ),
+            });
         }
         if t.elapsed() > pace.growing {
             return Err(format!(
@@ -1287,7 +1378,11 @@ fn settled(
             ));
         }
         last = now;
-        sleep(pace.stable);
+        // In slices, so a stop ends the wait within one.
+        let wake = Instant::now() + pace.stable;
+        while stop().is_none() && Instant::now() < wake {
+            sleep(POLL.min(wake.saturating_duration_since(Instant::now())));
+        }
     }
 }
 
@@ -1632,13 +1727,14 @@ mod tests {
 
     /// ngfx-capture: without ngfx-capture.exe beside ngfx, ngfx.exe's Graphics Capture as the RTX Hair session
     /// launched it; with it (or ngfx_capture in the config), ngfx-capture.exe into the run's folder with no prompt, F11,
-    /// one frame and no HUD; ngfx.exe as ngfx_capture picks the fallback. Both park ReShade and leave ray tracing, path
-    /// tracing and DLSS RR alone, never pass ngfx_args (GPU Trace's); a missing exe and --platform in ngfx_args are
-    /// refused.
+    /// one frame and no HUD, then ngfx_capture_args; ngfx.exe as ngfx_capture picks the fallback, without them. Both
+    /// park ReShade and leave ray tracing, path tracing and DLSS RR alone, never pass ngfx_args (GPU Trace's); a
+    /// missing exe and --platform in ngfx_args are refused.
     #[test]
     fn ngfx_capture_routes_park_reshade_and_keep_ray_tracing() {
         let t = Temp::new("ngfx-capture");
         let (mut config, bin, signed) = game(&t);
+        config.ngfx_capture_args = Some(r#"--diagnostic-mode --x "A B""#.into());
         let (exe, dir) = (r"C:\g\witcher3.exe".to_owned(), bin.display().to_string());
         let out = Path::new(r"C:\cap\7");
         let p = parse(&config, "ngfx-capture:hair", &bin, &signed).unwrap();
@@ -1690,7 +1786,10 @@ mod tests {
                 "--disable-hang-detection",
                 "--hvvm-demote",
                 "--frame-count=1",
-                "--no-hud"
+                "--no-hud",
+                "--diagnostic-mode",
+                "--x",
+                "A B"
             ]
         );
         assert_eq!(
@@ -1868,7 +1967,8 @@ mod tests {
             5,
             Duration::from_millis(20),
         );
-        let (file, bytes) = wait_file(&[], &list, &|| true, &QUICK, &NGFX).unwrap();
+        let (file, bytes) =
+            wait_file(&[], &list, &|| true, &|| false, &|| None, &QUICK, &NGFX).unwrap();
         writing.join().unwrap();
         assert_eq!(
             (&file, bytes),
@@ -1893,7 +1993,8 @@ mod tests {
             3,
             Duration::from_millis(20),
         );
-        let (file, bytes) = wait_file(&before, &list, &|| true, &QUICK, &NGFX).unwrap();
+        let (file, bytes) =
+            wait_file(&before, &list, &|| true, &|| false, &|| None, &QUICK, &NGFX).unwrap();
         writing.join().unwrap();
         assert_eq!((file.parent(), bytes), (Some(out.as_path()), 3 * 1024));
         take(&file, &out.join("B.ngfx-capture")).unwrap();
@@ -1913,7 +2014,8 @@ mod tests {
             ..QUICK
         };
         let before: Vec<PathBuf> = list().into_iter().map(|(p, _)| p).collect();
-        let err = wait_file(&before, &list, &|| true, &quick, &NGFX).unwrap_err();
+        let err =
+            wait_file(&before, &list, &|| true, &|| false, &|| None, &quick, &NGFX).unwrap_err();
         assert!(
             err.contains("no new .ngfx-capture") && err.contains("after F11"),
             "{err}"
@@ -1951,7 +2053,15 @@ mod tests {
         let session = Session::new(&shared, None);
         let mut call = session.call(Conn::nobody(), Value::Null, None);
         let dirs = [out.clone(), nsight.clone()];
-        let field = sweep(&config, 1, &out, &dirs, since, &QUICK, &mut call);
+        let field = sweep(
+            &config,
+            (1, since),
+            &out,
+            &dirs,
+            &QUICK,
+            &|| false,
+            &mut call,
+        );
         assert_eq!(field["failed"], json!([]), "{field}");
         let moved: Vec<&Value> = field["recorded"]
             .as_array()
@@ -1979,7 +2089,15 @@ mod tests {
         assert!(nsight.join("older.ngfx-capture").is_file());
         assert!(!nsight.join("witcher3_frame3.ngfx-capture").exists());
         // A second end finds nothing left.
-        let again = sweep(&config, 1, &out, &dirs, since, &QUICK, &mut call);
+        let again = sweep(
+            &config,
+            (1, since),
+            &out,
+            &dirs,
+            &QUICK,
+            &|| false,
+            &mut call,
+        );
         assert_eq!(again, json!({"recorded": [], "failed": []}));
     }
 
@@ -2259,14 +2377,31 @@ mod tests {
             answers.set(answers.get() + 1);
             answers.get() > 2
         };
-        let got = wait_file(std::slice::from_ref(&old), &list, &responsive, &pace, &RDC).unwrap();
+        let got = wait_file(
+            std::slice::from_ref(&old),
+            &list,
+            &responsive,
+            &|| false,
+            &|| None,
+            &pace,
+            &RDC,
+        )
+        .unwrap();
         assert_eq!(got, (new.clone(), 30));
         assert_eq!(answers.get(), 3, "waited for the window");
         let none = || vec![(old.clone(), 5)];
         assert!(
-            wait_file(std::slice::from_ref(&old), &none, &|| true, &pace, &RDC)
-                .unwrap_err()
-                .contains("no new .rdc")
+            wait_file(
+                std::slice::from_ref(&old),
+                &none,
+                &|| true,
+                &|| false,
+                &|| None,
+                &pace,
+                &RDC
+            )
+            .unwrap_err()
+            .contains("no new .rdc")
         );
         let growing = Cell::new(0u64);
         let grows = || {
@@ -2274,11 +2409,151 @@ mod tests {
             vec![(new.clone(), growing.get())]
         };
         assert!(
-            wait_file(&[], &grows, &|| true, &pace, &RDC)
+            wait_file(&[], &grows, &|| true, &|| false, &|| None, &pace, &RDC)
                 .unwrap_err()
                 .contains("still grows")
         );
-        let hung = wait_file(&[], &|| vec![(new.clone(), 9)], &|| false, &pace, &RDC).unwrap_err();
+        let hung = wait_file(
+            &[],
+            &|| vec![(new.clone(), 9)],
+            &|| false,
+            &|| false,
+            &|| None,
+            &pace,
+            &RDC,
+        )
+        .unwrap_err();
         assert!(hung.contains("doesn't answer"), "{hung}");
+    }
+
+    /// Every stage may take a minute: a failure within seconds came from a check, not a timeout.
+    const LONG: Pace = Pace {
+        appear: Duration::from_secs(60),
+        stable: Duration::from_millis(20),
+        growing: Duration::from_secs(60),
+        hung: Duration::from_secs(60),
+        settle: Duration::ZERO,
+    };
+
+    /// Finding 144: a capture that appears and then disappears, or the session job's processes gone while no file holds
+    /// still, end the wait at once as failed; one missed read is let pass, and a file that holds still after the
+    /// processes exited is the capture, the closed game's window not waited for.
+    #[test]
+    fn a_capture_that_disappears_or_outlives_its_game_fails_fast() {
+        let new = PathBuf::from("w3_frame9.ngfx-capture");
+        let t = Instant::now();
+        let polls = Cell::new(0u64);
+        // Seen on two polls, then gone.
+        let vanishes = || {
+            polls.set(polls.get() + 1);
+            match polls.get() {
+                n @ 1..=2 => vec![(new.clone(), n * 10)],
+                _ => vec![],
+            }
+        };
+        let err = wait_file(&[], &vanishes, &|| true, &|| false, &|| None, &LONG, &NGFX);
+        assert!(
+            err.unwrap_err()
+                .contains("disappeared before it held still")
+        );
+        // Missing from one poll only.
+        polls.set(0);
+        let blinks = || {
+            polls.set(polls.get() + 1);
+            match polls.get() {
+                2 => vec![],
+                _ => vec![(new.clone(), 30)],
+            }
+        };
+        let got = wait_file(&[], &blinks, &|| true, &|| false, &|| None, &LONG, &NGFX);
+        assert_eq!(got, Ok((new.clone(), 30)));
+        // The processes gone: no file comes, or one stays empty.
+        let err = wait_file(&[], &|| vec![], &|| true, &|| true, &|| None, &LONG, &NGFX);
+        let err = err.unwrap_err();
+        assert!(
+            err.contains("exited with no new .ngfx-capture after F11"),
+            "{err}"
+        );
+        let empty = || vec![(new.clone(), 0)];
+        let err = wait_file(&[], &empty, &|| true, &|| true, &|| None, &LONG, &NGFX);
+        let err = err.unwrap_err();
+        assert!(err.contains("processes exited before"), "{err}");
+        let held = || vec![(new.clone(), 9)];
+        let got = wait_file(&[], &held, &|| false, &|| true, &|| None, &LONG, &NGFX);
+        assert_eq!(got, Ok((new.clone(), 9)));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    /// Finding 146: a stop (job_cancel, the client's cancel) ends each stage of the wait at once, with its cause: before
+    /// the file, while it grows (in the middle of a 30 s wait between two reads), and while the window doesn't answer.
+    #[test]
+    fn a_stop_ends_each_stage_of_the_wait_at_once() {
+        let new = PathBuf::from("w3_frame9.rdc");
+        let cause = "the call was cancelled";
+        let t = Instant::now();
+        let err = wait_file(
+            &[],
+            &|| vec![],
+            &|| true,
+            &|| false,
+            &|| Some(cause),
+            &LONG,
+            &RDC,
+        );
+        assert_eq!(err, Err(format!("{cause}: nothing more was sent")));
+        let polls = Cell::new(0u64);
+        let grows = || {
+            polls.set(polls.get() + 1);
+            vec![(new.clone(), polls.get())]
+        };
+        let slow = Pace {
+            stable: Duration::from_secs(30),
+            ..LONG
+        };
+        let began = Instant::now();
+        let stop = || (began.elapsed() > Duration::from_millis(100)).then_some(cause);
+        let err = wait_file(&[], &grows, &|| true, &|| false, &stop, &slow, &RDC).unwrap_err();
+        assert!(
+            err.starts_with(cause) && err.contains("held still"),
+            "{err}"
+        );
+        let asked = Cell::new(false);
+        let answers = || {
+            asked.set(true);
+            false
+        };
+        let stop = || asked.get().then_some(cause);
+        let held = || vec![(new.clone(), 9)];
+        let err = wait_file(&[], &held, &answers, &|| false, &stop, &LONG, &RDC).unwrap_err();
+        assert!(err.contains("before the game's window answered"), "{err}");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    /// A failed ngfx wait gives the game's exit code as ngfx-capture's launcher logged it (the 5.02 session's lines,
+    /// synthetic), and the log's last line as game_text; without a log, the reason alone.
+    #[test]
+    fn a_failed_ngfx_wait_quotes_the_launcher() {
+        let t = Temp::new("ngfx-launcher");
+        let log = t.put(
+            "game.log",
+            " [witcher3.exe] CAPTURED 1 FRAME\r\n [witcher3.exe] Failed to end capture: Could not map buffer\r\n \
+             Launched process exited with code 2147483651; expected terminate-after-capture code 119.\r\n",
+        );
+        let Done::Failed(why, fields) = launcher_said("x".into(), &log) else {
+            panic!("not failed")
+        };
+        assert_eq!(
+            why,
+            "x; the game exited with code 2147483651 (0x80000003), as the profiler's launcher logged; game_text \
+             quotes the session's game.log"
+        );
+        assert_eq!(
+            fields["game_text"],
+            "game.log: Launched process exited with code 2147483651; expected terminate-after-capture code 119."
+        );
+        let Done::Failed(why, fields) = launcher_said("x".into(), &t.0.join("none.log")) else {
+            panic!("not failed")
+        };
+        assert_eq!((why.as_str(), fields.len()), ("x", 0));
     }
 }
