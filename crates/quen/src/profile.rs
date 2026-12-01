@@ -1089,7 +1089,8 @@ pub(crate) fn ngfx_capture(
 }
 
 /// A failed ngfx wait's result: `why`, with the game's exit code when the profiler's launcher logged one in the
-/// session's `game_log`, and that log's last line in `game_text` (data, never quen's reason).
+/// session's `game_log`, and in `game_text` (data, never quen's reason) that log's last line with "Failed" (Nsight's
+/// cause, "Failed to end capture: ...", sits above its exit line) and its last line.
 fn launcher_said(mut why: String, game_log: &Path) -> Done {
     let log = fs::read(game_log).unwrap_or_default();
     let log = String::from_utf8_lossy(&log);
@@ -1097,9 +1098,15 @@ fn launcher_said(mut why: String, game_log: &Path) -> Done {
         let code = code_text(code);
         why += &format!("; the game exited with code {code}, as the profiler's launcher logged");
     }
+    let cause = log.lines().rfind(|l| l.contains("Failed"));
+    let mut text: Vec<String> = [cause, Some(&*log)]
+        .into_iter()
+        .filter_map(|l| log_text(l, None))
+        .collect();
+    text.dedup();
     let mut fields = Map::new();
-    if let Some(text) = log_text(Some(&log), None) {
-        fields.insert("game_text".into(), json!(text));
+    if !text.is_empty() {
+        fields.insert("game_text".into(), json!(text.join("\n")));
         why += "; game_text quotes the session's game.log";
     }
     Done::Failed(why, fields)
@@ -2544,12 +2551,13 @@ mod tests {
         };
         assert_eq!(
             why,
-            "x; the game exited with code 2147483651 (0x80000003), as the profiler's launcher logged; game_text \
-             quotes the session's game.log"
+            "x; the game exited with code 2147483651 (0x80000003, breakpoint), as the profiler's launcher logged; \
+             game_text quotes the session's game.log"
         );
         assert_eq!(
             fields["game_text"],
-            "game.log: Launched process exited with code 2147483651; expected terminate-after-capture code 119."
+            "game.log: [witcher3.exe] Failed to end capture: Could not map buffer\ngame.log: Launched process exited \
+             with code 2147483651; expected terminate-after-capture code 119."
         );
         let Done::Failed(why, fields) = launcher_said("x".into(), &t.0.join("none.log")) else {
             panic!("not failed")

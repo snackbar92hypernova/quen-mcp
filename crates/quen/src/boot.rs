@@ -61,6 +61,7 @@ const MENU_LOAD_GRACE: Duration = Duration::from_secs(45);
 const SAVE_LIST_MAX: Duration = Duration::from_secs(30);
 /// The NTSTATUS codes a failed launch names (ntstatus.h); any other code is given in decimal and hex only.
 const NTSTATUS: &[(u32, &str)] = &[
+    (0x8000_0003, "breakpoint"),
     (0xC000_0005, "access violation"),
     (0xC000_001D, "illegal instruction"),
     (0xC000_007B, "invalid image format"),
