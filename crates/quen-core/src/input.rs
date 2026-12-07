@@ -115,9 +115,65 @@ pub fn plan<S: AsRef<str>>(
 ) -> Result<Vec<Event>, String> {
     let mut plan = Vec::new();
     let mut keyed = false;
+    // The keys `push:` holds down and `release:` hasn't let go yet, in the order they went down.
+    let mut down: Vec<(String, u16)> = Vec::new();
     for token in tokens {
         let token = token.as_ref();
         let lower = token.to_lowercase();
+        if let Some((verb @ ("push" | "release"), rest)) = lower.split_once(':') {
+            let pushing = verb == "push";
+            let named: Vec<&str> = if rest == "all" && !pushing {
+                down.iter().rev().map(|(k, _)| k.as_str()).collect()
+            } else {
+                rest.split('+').collect()
+            };
+            let mut keys = Vec::new();
+            for k in named {
+                let sc = match k {
+                    "console" => console,
+                    "win" | "lwin" | "rwin" => {
+                        return Err(format!(
+                            "{k:?}: the Windows key acts on Windows, not the game; refused"
+                        ));
+                    }
+                    _ => scancode(k).ok_or(format!("token {token:?}: unknown key {k:?}"))?,
+                };
+                let held = down.iter().any(|(h, _)| h == k)
+                    || (pushing && keys.iter().any(|(h, _)| h == k));
+                if pushing && held {
+                    return Err(format!("token {token:?}: {k:?} is already down"));
+                }
+                if !pushing && !held {
+                    return Err(format!("token {token:?}: {k:?} is not down"));
+                }
+                keys.push((k.to_string(), sc));
+            }
+            if pushing {
+                let mut all: Vec<&str> = down.iter().map(|(k, _)| k.as_str()).collect();
+                all.extend(keys.iter().map(|(k, _)| k.as_str()));
+                if acts_on_windows(&all) {
+                    return Err(format!(
+                        "token {token:?}: that chord acts on Windows, not the game (Alt+Tab, Alt+Esc, Alt+F4,                          Ctrl+Esc, Ctrl+Shift+Esc, Ctrl+Alt+any); refused"
+                    ));
+                }
+            }
+            if keys.is_empty() {
+                continue;
+            }
+            for (name, sc) in &keys {
+                plan.push(Event::Key {
+                    name: name.clone(),
+                    sc: *sc,
+                    up: !pushing,
+                });
+                if pushing {
+                    down.push((name.clone(), *sc));
+                } else {
+                    down.retain(|(h, _)| h != name);
+                }
+            }
+            continue;
+        }
         let (name, ms) = lower.split_once(':').unwrap_or((&lower, ""));
         let ms = match ms {
             "" => None,
@@ -172,6 +228,10 @@ pub fn plan<S: AsRef<str>>(
         });
         plan.extend(keys.iter().rev().map(|k| key(k, true)));
         keyed = true;
+    }
+    // A key still pushed at the end comes up, last first: no plan leaves a key down.
+    for (name, sc) in down.into_iter().rev() {
+        plan.push(Event::Key { name, sc, up: true });
     }
     Ok(plan)
 }
@@ -503,6 +563,53 @@ mod tests {
         ] {
             assert!(plan(&[bad], HOLD_MS, GAP_MS, GRAVE).is_err(), "{bad:?}");
         }
+    }
+
+    /// `push:` and `release:` overlap holds: a key stays down across the taps and waits between them.
+    #[test]
+    fn pushed_keys_overlap_other_keys() {
+        assert_eq!(
+            lines(&[
+                "push:w",
+                "wait:300",
+                "push:lshift+a",
+                "wait:200",
+                "release:a",
+                "release:all"
+            ]),
+            [
+                "key   down  w         sc=0x11",
+                "sleep   300 ms  (wait)",
+                "key   down  lshift    sc=0x2A",
+                "key   down  a         sc=0x1E",
+                "sleep   200 ms  (wait)",
+                "key   up    a         sc=0x1E",
+                "key   up    lshift    sc=0x2A",
+                "key   up    w         sc=0x11",
+            ]
+        );
+        // A key still down at the end comes up, last first; a tap between pushes holds nothing extra.
+        assert_eq!(
+            lines(&["push:w", "e:100"]),
+            [
+                "key   down  w         sc=0x11",
+                "key   down  e         sc=0x12",
+                "sleep   100 ms  (hold)",
+                "key   up    e         sc=0x12",
+                "key   up    w         sc=0x11",
+            ]
+        );
+        for bad in [
+            "push:w+w",
+            "release:w",
+            "push:nokey",
+            "push:win",
+            "push:alt+tab",
+        ] {
+            assert!(plan(&[bad], HOLD_MS, GAP_MS, GRAVE).is_err(), "{bad:?}");
+        }
+        assert!(plan(&["push:alt", "push:tab"], HOLD_MS, GAP_MS, GRAVE).is_err());
+        assert!(plan(&["push:w", "push:w"], HOLD_MS, GAP_MS, GRAVE).is_err());
     }
 
     /// The security review: nothing game_keys sends may act on Windows itself.
