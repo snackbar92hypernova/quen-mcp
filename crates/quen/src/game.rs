@@ -176,7 +176,15 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "game_keys",
-            "description": "Send keys to the game's window as scancodes, only while it is in front. Tokens: a-z 0-9                 f1-f12 space enter escape tab backspace arrows (up down left right) insert delete home end pgup                 pgdn lshift rshift lctrl rctrl lalt ralt period minus comma grave, console (the layout's console                 key); chords a+b; name:ms holds that long (default 200); wait:ms sleeps (max 60000).                 push:w+lshift keeps keys down through the tokens after it, release:w lets one up, release:all                 every pushed key (push:w, wait:500, push:lshift, wait:1000, release:all); keys still pushed at                 the end come up. dry_run sends nothing. Refused: a bad token, no game window, game not in front                 (unless focus), a Windows-acting chord (Alt+Tab, Alt+F4, Ctrl+Alt+any ...); needs: focus without                 quen's in-game package. Failed: the game lost the front, or a cancel (held keys are released).",
+            "description": "Send keys and mouse input to the game's window while it is in front. Tokens: a-z 0-9 \
+                f1-f12 space enter escape tab backspace up down left right insert delete home end pgup pgdn lshift \
+                rshift lctrl rctrl lalt ralt period minus comma grave, console (the layout's console key), mouse \
+                buttons lmb rmb mmb; chords a+b; name:ms holds that long (default 200); wait:ms sleeps (max 60000). \
+                push:w+lshift holds them through later tokens, release:w lets one up, release:all all (any left come \
+                up at the end). move:dx,dy moves the mouse (relative: the camera), move:dx,dy,ms over that time; \
+                wheel:n n wheel notches. dry_run sends nothing. Refused: a bad token, no game window, game not in \
+                front (unless focus), a Windows-acting chord (Alt+Tab, Alt+F4, Ctrl+Alt+any ...); needs: focus \
+                without quen's in-game package. Failed: the game lost the front, or a cancel (held keys are released).",
             "inputSchema": schema(json!({
                 "tokens": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "the keys, chords and waits, in order"},
                 "dry_run": {"type": "boolean", "description": "return the planned events, send nothing"},

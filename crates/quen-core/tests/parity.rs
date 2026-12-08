@@ -1376,6 +1376,7 @@ fn bare(plan: &[input::Event]) -> Vec<String> {
                 format!("key {} 0x{sc:03X}", if *up { "up" } else { "down" })
             }
             input::Event::Sleep { ms, .. } => format!("sleep {ms}"),
+            input::Event::Mouse { dx, dy, wheel } => format!("mouse {dx} {dy} {wheel}"),
         })
         .collect()
 }

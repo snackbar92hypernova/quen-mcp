@@ -352,7 +352,7 @@ fn estimate(tool: &str, args: &Value, exec: bool) -> Result<f64, String> {
                 .iter()
                 .map(|e| match e {
                     Event::Sleep { ms, .. } => *ms,
-                    Event::Key { .. } => 0,
+                    _ => 0,
                 })
                 .sum();
             ms as f64 / 1000.0
