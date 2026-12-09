@@ -123,12 +123,13 @@ fn launch_then_end_restores_and_kills_the_game() {
         (&json!(20.0), &json!(false), &json!([])),
         "{ended}"
     );
-    // The two patches back, and input.settings as it was before the game reordered it.
-    assert_eq!(
-        ended["replay"]["undone"].as_array().unwrap().len(),
-        3,
-        "{ended}"
-    );
+    // The two patches back, and input.settings as it was before the game reordered it: counted. The replayed journal,
+    // which holds every step, is named and in the artifacts.
+    assert_eq!(ended["replay"]["undone"], 3, "{ended}");
+    let journal = &ended["journal"];
+    assert!(journal.is_string(), "{ended}");
+    let listed = ended["artifacts"].as_array().unwrap();
+    assert!(listed.iter().any(|a| a["path"] == *journal), "{ended}");
     assert_eq!(ended["ledger"]["boots"], json!([boot]));
     assert!(dies(game));
     fx.assert_restored();
@@ -722,22 +723,8 @@ fn staged_files_load_with_the_boot_and_go_at_its_end() {
         fs::read_to_string(logs.join("W3Test.log")).unwrap(),
         "the staged mod's log"
     );
-    let mut moved: Vec<(String, u64)> = ended["replay"]["moved"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| {
-            let to = m["to"].as_str().unwrap();
-            let name = to.rsplit('\\').next().unwrap().to_owned();
-            (name, m["bytes"].as_u64().unwrap())
-        })
-        .collect();
-    moved.sort();
-    assert_eq!(
-        moved,
-        [("W3Test.dmp".into(), 6), ("W3Test_probe.log".into(), 11)],
-        "{ended}"
-    );
+    // Counted; the files are in game-logs.
+    assert_eq!(ended["replay"]["moved"], 2, "{ended}");
     for (name, text) in [
         ("W3Test_probe.log", "a probe log"),
         ("W3Test.dmp", "a dump"),
@@ -745,11 +732,6 @@ fn staged_files_load_with_the_boot_and_go_at_its_end() {
         assert_eq!(fs::read_to_string(logs.join(name)).unwrap(), text);
         assert!(!bin.join(name).exists(), "{name}");
     }
-    let undone = ended["replay"]["undone"].to_string();
-    assert!(
-        undone.contains("W3Test.log, new since the journal began"),
-        "{ended}"
-    );
     fx.assert_restored();
     assert_eq!(
         fs::read_to_string(menu.join("modMenu.xml")).unwrap(),

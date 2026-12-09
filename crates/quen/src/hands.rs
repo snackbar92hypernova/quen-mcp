@@ -217,24 +217,8 @@ fn given(session: &Session, call: &mut Call, args: &Value) -> Result<Fields, Don
     if cx.hands == Some(Hands::User) {
         return Err("the user has the controls already".to_string().into());
     }
-    // A notice takes no control character (protocol.rs).
-    let note: Option<String> = match args.get("note") {
-        None => None,
-        Some(v) => {
-            let note = v.as_str().ok_or("note must be a string".to_string())?;
-            let note: String = note.chars().filter(|c| !c.is_control()).collect();
-            let note = note.trim();
-            if note.len() > status::NOTE_MAX {
-                let why = format!(
-                    "note is {} bytes without control characters, over {}",
-                    note.len(),
-                    status::NOTE_MAX
-                );
-                return Err(why.into());
-            }
-            (!note.is_empty()).then(|| note.to_string())
-        }
-    };
+    let note = args.get("note").map(|v| status::clean(v, "note"));
+    let note = note.transpose()?.filter(|note| !note.is_empty());
     let keep = flag(args, "keep_writes")?;
     let client = match flag(args, "to_client")? {
         true => Some(call.conn.client.clone()?),
