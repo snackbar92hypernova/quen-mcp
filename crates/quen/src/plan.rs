@@ -1,9 +1,10 @@
 //! `run_plan` (the runner design's phase 5): a plan of quen's own tool calls, every step checked against its tool's
 //! schema before any runs, then run in order on the session thread as one call. A plan does what a test session's agent
-//! does without the client's prompt (the owner's Q7), never a launch, a save, a hand-over, a cleanup or a memory patch.
-//! Its setup steps that succeed are noted for `session_launch again`; its teardown runs on every way out once a step
-//! ran. The plan (canonical JSON) and the result are files in the session's capture folder, each with a captures row
-//! (Q14). A/B comparisons are `measure_ab` steps: its windows, restore and rows as they are.
+//! does without the client's prompt (the owner's Q7), never a launch, a save, a hand-over, a cleanup or a memory patch;
+//! focus only to the client, at its end. A notice step puts the agent's text on quen's line in the game, so the user
+//! watching it knows which state is on screen (an eye test of timed game_asi flips). Its setup steps that succeed are
+//! noted for `session_launch again`; its teardown runs on every way out once a step ran. The plan (canonical JSON) and
+//! the result are files in the session's capture folder, each with a captures row (Q14). A/B comparisons are `measure_ab` steps: its windows, restore and rows as they are.
 
 use std::fs;
 use std::path::Path;
@@ -20,8 +21,9 @@ use crate::session::{self, Call, Done, Session};
 use crate::{doctor, measure, status};
 
 /// The tools a step may call: what a test session's agent calls without the client's prompt (the owner's Q7), sweeps
-/// aside. Never a launch, a save, a hand-over, a cleanup, a memory patch, a focus move or a ledger write.
-const TOOLS: [&str; 30] = [
+/// aside. Never a launch, a save, a hand-over, a cleanup, a memory patch or a ledger write; focus only to the client, as
+/// the last of the steps or in the teardown ([`parse`]).
+const TOOLS: [&str; 31] = [
     "game_console",
     "game_exec",
     "game_cvar",
@@ -52,6 +54,7 @@ const TOOLS: [&str; 30] = [
     "measure_presentmon",
     "measure_ab",
     "measure_image",
+    "focus",
 ];
 /// A plan's estimate cap by default and at most, and the estimate over which it runs only as a job (the owner's Q8).
 const MAX_S: f64 = 600.0;
@@ -85,16 +88,16 @@ pub fn tool() -> Value {
     json!({
         "name": "run_plan",
         "description": "Run quen's own tool calls as one call (quen_guide: run_plan). plan: JSON text or an object \
-            {tag, setup, steps, teardown, max_s}; each step {\"<tool>\": {its arguments, no token}} or \
-            {\"wait\": seconds}. Tools: the game_, world_ and measure_ tools a test session calls without the \
-            client's prompt; no launch, save, hand-over, cleanup, memory patch or focus. Each step is checked against \
-            its tool's schema first. session_launch again replays setup steps that succeed. A step not ok ends the \
-            run (aborted); teardown then runs, also after a cancel. A free camera it turned on goes off \
-            (freecam). estimate_s: measured costs, fade waits left out; refused over max_s (default 600, at most \
-            3600), and over 300 unless wait: false. check: checks and estimate only. Files with captures rows: \
-            <tag>-plan.json, <tag>-result.json (each step's envelope). started (UTC); each step's start_s from it. \
-            Refused, nothing run: a bad plan or step, a tag taken; unless check (then run_refused), the user's \
-            controls, a play session.",
+            {tag, setup, steps, teardown, max_s}; each step {\"<tool>\": {its arguments, no token}}, \
+            {\"wait\": seconds} or {\"notice\": text} (shown in the game until the next notice; at most 64 \
+            bytes). Tools: the game_, world_ and measure_ tools the client doesn't prompt for, and focus to client \
+            as the last step or in teardown; no launch, save, hand-over, cleanup or memory patch. \
+            session_launch again replays setup steps that succeed. A step not ok ends the run (aborted); teardown \
+            then runs, also after a cancel. A free camera it turned on goes off. estimate_s: fade waits left out; \
+            refused over max_s (default 600, at most 3600), and over 300 unless wait: false. check: checks and \
+            estimate only. Files with captures rows: <tag>-plan.json, <tag>-result.json (each step's envelope). \
+            start_s: seconds from started (UTC). Refused, nothing run: a bad plan or step, a tag taken; unless check \
+            (then run_refused), the user's controls, a play session.",
         "inputSchema": game::schema(json!({
             "plan": {"type": "string", "description": "the plan: JSON text of {tag, setup, steps, teardown, max_s}"},
             "check": {"type": "boolean", "description": "true: check and estimate only, run nothing; also with the user's controls and in a play session"},
@@ -182,9 +185,18 @@ fn parse(v: Option<&Value>, schemas: &Value, exec: bool) -> Result<Plan, String>
         for (i, v) in list.iter().enumerate() {
             let at = format!("{phase} step {}", i + 1);
             let step = step(v, schemas, exec).map_err(|why| format!("{at}: {why}"))?;
-            if *phase == "teardown" && step.tool == "wait" {
+            if *phase == "teardown" && matches!(step.tool.as_str(), "wait" | "notice") {
                 return Err(format!(
-                    "{at}: no wait in teardown (it runs after a cancel too)"
+                    "{at}: no {} in teardown (it runs after a cancel too)",
+                    step.tool
+                ));
+            }
+            // The client comes to the front only once the game's work is done: in gameplay the game pauses into its
+            // menu behind it.
+            let end = *phase == "teardown" || (*phase == "steps" && i + 1 == list.len());
+            if step.tool == "focus" && (step.args["to"] != "client" || !end) {
+                return Err(format!(
+                    "{at}: focus in a plan is to: \"client\" only, as the last of steps or in teardown"
                 ));
             }
             if let Some(t) = step.args.get("tag").and_then(Value::as_str) {
@@ -213,12 +225,24 @@ fn parse(v: Option<&Value>, schemas: &Value, exec: bool) -> Result<Plan, String>
     })
 }
 
-/// One step: `{"<tool>": {arguments}}` or `{"wait": seconds}`.
+/// One step: `{"<tool>": {arguments}}`, `{"wait": seconds}` or `{"notice": text}`.
 fn step(v: &Value, schemas: &Value, exec: bool) -> Result<Step, String> {
     let map = v.as_object().filter(|m| m.len() == 1);
-    let (tool, args) = map
-        .and_then(|m| m.iter().next())
-        .ok_or("a step is one {\"<tool>\": {arguments}} or {\"wait\": seconds}")?;
+    let (tool, args) = map.and_then(|m| m.iter().next()).ok_or(
+        "a step is one {\"<tool>\": {arguments}}, {\"wait\": seconds} or {\"notice\": text}",
+    )?;
+    if tool == "notice" {
+        let text = status::clean(args, "notice")?;
+        if text.is_empty() {
+            return Err("notice is text, not only spaces or control characters".into());
+        }
+        // One send, as any other verb.
+        return Ok(Step {
+            tool: tool.clone(),
+            args: json!(text),
+            est: VERB_S,
+        });
+    }
     if tool == "wait" {
         let s = args
             .as_f64()
@@ -476,8 +500,8 @@ fn before(
         ));
     }
     // The status line back after a step's capture, or sent again when due; not just before a capture, which takes it
-    // down again.
-    if !status::captures(tool) {
+    // down again, or a notice, which replaces it.
+    if !status::captures(tool) && tool != "notice" {
         status::tick(cx);
     }
     if tool == "wait" || !status::needs_front(tool) {
@@ -611,6 +635,15 @@ fn run(session: &mut Session, call: &mut Call, args: &Value) -> Result<Fields, D
                     let waited = measure::settle(call, Duration::from_secs_f64(step.est), &at);
                     let why = (!waited).then(|| format!("{} during it", call.stop_cause()));
                     json!({"ok": waited, "tool": "wait", "refused": false, "reason": why})
+                }
+                // quen's line says it until the next notice step or the plan's end; its status as any call's.
+                "notice" => {
+                    let text = step.args.as_str().unwrap_or_default();
+                    let line = status::State::Notice(status::Label::new(text));
+                    let shown = ctx(session, &token, &[])
+                        .ok()
+                        .and_then(|cx| status::set(&cx, None, line));
+                    json!({"ok": true, "tool": "notice", "refused": false, "reason": null, "status": shown})
                 }
                 tool => {
                     let mut step_args = step.args.clone();
@@ -1047,6 +1080,48 @@ mod tests {
         assert!(fx.dir.join("data/captures/s1/ab-result.json").is_file());
     }
 
+    /// A notice step's text (control characters stripped) is quen's line from that step to the next notice step; after
+    /// the plan the session thread puts the usual line back. focus to client, as the last of the steps, runs as the
+    /// tool (this test's connection has no client window, so it refuses), and check lists it.
+    #[test]
+    fn a_notice_labels_the_line_and_focus_to_client_ends_the_steps() {
+        let fx = photo("plan-notice");
+        let (server, stop) = game(&fx);
+        let mut session = fx.session();
+        let plan = json!({"tag": "n", "steps": [{"notice": "A: the game's\u{7} hair"}, {"world_get": {}},
+            {"notice": "B"}, {"focus": {"to": "client"}}]});
+        let mut check = args(plan.clone());
+        check["check"] = json!(true);
+        let listed = run(&mut session, check);
+        assert_eq!(listed["steps"][3]["tool"], "focus", "{listed}");
+        let out = run(&mut session, args(plan));
+        let aborted = out["aborted"].as_str().unwrap_or_default();
+        assert!(
+            aborted.starts_with("steps step 4 (focus): no client"),
+            "{out}"
+        );
+        assert_eq!(out["steps"][0]["status"], "ok", "{out}");
+        status::poll(&session);
+        stop.store(true, Ordering::Relaxed);
+        let notices: Vec<String> = server
+            .join()
+            .unwrap()
+            .into_iter()
+            .filter_map(|r| match r.verb {
+                Verb::Notice { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [
+                "quen: A: the game's hair",
+                "quen: B",
+                "quen: agent at work. Please keep off the mouse and keys."
+            ]
+        );
+    }
+
     /// Refused before any step runs, nothing written: a bad plan, a step its tool's schema refuses or no plan may make,
     /// a clash, an estimate over max_s, one over 300 s outside a job. check runs nothing either.
     #[test]
@@ -1116,6 +1191,28 @@ mod tests {
             (
                 json!({"tag": "x", "steps": [{"world_get": {}}], "teardown": [{"wait": 1}]}),
                 "no wait in teardown",
+            ),
+            (step(json!({"notice": 7})), "notice must be a string"),
+            (
+                step(json!({"notice": "x".repeat(status::NOTE_MAX + 1)})),
+                "over 64",
+            ),
+            (step(json!({"notice": "\u{7} "})), "notice is text"),
+            (
+                json!({"tag": "x", "steps": [{"world_get": {}}], "teardown": [{"notice": "x"}]}),
+                "no notice in teardown",
+            ),
+            (
+                step(json!({"focus": {"to": "game"}})),
+                "focus in a plan is to: \"client\" only",
+            ),
+            (
+                json!({"tag": "x", "steps": [{"focus": {"to": "client"}}, {"world_get": {}}]}),
+                "focus in a plan",
+            ),
+            (
+                json!({"tag": "x", "setup": [{"focus": {"to": "client"}}], "steps": [{"world_get": {}}]}),
+                "focus in a plan",
             ),
             (
                 json!({"tag": "x", "steps": [{"measure_trace": {"tag": "t"}}, {"game_screenshot": {"tag": "t"}}]}),

@@ -13,12 +13,13 @@
 //! - **measuring:** a measure call, a session's first sweep_play or a run_plan, from its checks to its end
 //!   ([`measuring`], [`poll`]);
 //! - **yours:** whenever the user has the controls: a play session from its launch, hands_give .. hands_take ([`poll`]);
-//! - **waiting:** no call from that connection for [`IDLE`] with the agent's controls, until its next call ([`poll`]).
+//! - **waiting:** no call from that connection for [`IDLE`] with the agent's controls, until its next call ([`poll`]);
+//! - **notice:** a run_plan notice step's text, until the plan's next notice step or its end ([`poll`]).
 //!
-//! **Transitions only** (`indicator = 'off'`, or a package before 0.1.15): one notice for 8 s at three transitions:
-//! hands_give, a measuring call of [`MEASURING_MIN`] s or more, and the agent waiting when quen doesn't bring its client
-//! forward; in a play session also at its launch (the session thread's first look, as the lasting line's first send)
-//! and at hands_take (the owner, after the 0.1.16 live check).
+//! **Transitions only** (`indicator = 'off'`, or a package before 0.1.15): one notice for 8 s at four transitions:
+//! hands_give, a measuring call of [`MEASURING_MIN`] s or more, the agent waiting when quen doesn't bring its client
+//! forward, and a run_plan notice step; in a play session also at its launch (the session thread's first look, as the
+//! lasting line's first send) and at hands_take (the owner, after the 0.1.16 live check).
 //!
 //! Either way the game draws the notice into its frames: before every capture and window quen takes it down and waits
 //! [`HIDE_WAIT`] ([`hide`]); the line comes back at quen's next send, which is never inside one: a transition, the
@@ -91,6 +92,28 @@ pub(crate) enum State {
     Next(Next),
     Yours,
     Waiting,
+    /// A run_plan notice step's text.
+    Notice(Label),
+}
+
+/// A run_plan notice step's text, [`clean`] and at most [`NOTE_MAX`] bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Label {
+    text: [u8; NOTE_MAX],
+    len: usize,
+}
+
+impl Label {
+    /// `text` cut at [`NOTE_MAX`] bytes (the plan refuses a longer one).
+    pub(crate) fn new(text: &str) -> Label {
+        let len = text.len().min(NOTE_MAX);
+        let mut label = Label {
+            text: [0; NOTE_MAX],
+            len,
+        };
+        label.text[..len].copy_from_slice(&text.as_bytes()[..len]);
+        label
+    }
 }
 
 /// measure_ab's next window, as the line names it: its state's label, which window (from 1) and of how many.
@@ -136,6 +159,7 @@ impl State {
             State::Next(_) => "next",
             State::Yours => "yours",
             State::Waiting => "waiting",
+            State::Notice(_) => "notice",
         }
     }
 
@@ -154,6 +178,10 @@ impl State {
                     .into()
             }
             State::Waiting => "quen: the agent is waiting for you in the chat (Alt+Tab).".into(),
+            State::Notice(label) => format!(
+                "quen: {}",
+                std::str::from_utf8(&label.text[..label.len]).unwrap_or_default()
+            ),
         }
     }
 }
@@ -178,8 +206,23 @@ pub(crate) struct Status {
     pub(crate) note: RefCell<Option<String>>,
 }
 
-/// The longest hands_give note, in bytes: the yours line around it stays within a notice's 160.
+/// The longest hands_give note and run_plan notice step, in bytes: the line around it stays within a notice's 160.
 pub(crate) const NOTE_MAX: usize = 64;
+
+/// The agent's text for the line, `what` (hands_give's note, a run_plan notice step): control characters stripped (a
+/// notice takes none, protocol.rs), trimmed; refused over [`NOTE_MAX`] bytes.
+pub(crate) fn clean(v: &Value, what: &str) -> Result<String, String> {
+    let text = v.as_str().ok_or(format!("{what} must be a string"))?;
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    let text = text.trim();
+    if text.len() > NOTE_MAX {
+        return Err(format!(
+            "{what} is {} bytes without control characters, over {NOTE_MAX}",
+            text.len()
+        ));
+    }
+    Ok(text.to_string())
+}
 
 /// Tools that capture or measure frames: each takes the line down first, so none is sent just before one.
 const CAPTURES: &[&str] = &[
@@ -281,7 +324,7 @@ fn send(
             State::Working => cx.live.play && before == Some(State::Yours),
             State::Measuring(secs, _) => secs >= MEASURING_MIN,
             State::Next(_) => false,
-            State::Yours | State::Waiting => true,
+            State::Yours | State::Waiting | State::Notice(_) => true,
         },
     };
     if !due {
@@ -546,9 +589,9 @@ pub(crate) fn cue(cx: &Ctx, call: &mut Call) {
 
 /// The session thread, between messages: the user has the controls (yours, lasting: a play session from its launch, or
 /// controls given back when its launching connection closed or a save was found; transitions only: a play session's
-/// launch, once quen's state shows gameplay or photo mode); a measuring call has ended, or a call came since the agent
-/// was waiting (working); the agent waiting ([`idle`]); the lasting line sent again when due. A failed send goes to the
-/// daemon's log, with the time (UTC).
+/// launch, once quen's state shows gameplay or photo mode); a measuring call or a plan that left a notice has ended, or
+/// a call came since the agent was waiting (working); the agent waiting ([`idle`]); the lasting line sent again when
+/// due. A failed send goes to the daemon's log, with the time (UTC).
 pub(crate) fn poll(session: &Session) {
     let (Some(live), Ok(config)) = (&session.live, session.config()) else {
         return;
@@ -561,7 +604,7 @@ pub(crate) fn poll(session: &Session) {
     live.status.measuring_at.set(None);
     let last = session.shared.last_call();
     let state = live.status.state.get();
-    let measured = matches!(state, Some(State::Measuring(..)));
+    let measured = matches!(state, Some(State::Measuring(..) | State::Notice(_)));
     if cx.hands == Some(Hands::User) {
         // Transitions only, once gameplay began: a play session launched without a save is at the main menu.
         let due = || lasting(&cx) || (live.play && cx.last_flags().is_some_and(game::in_game));

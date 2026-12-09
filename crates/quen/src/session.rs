@@ -2282,7 +2282,12 @@ impl<'a> Session<'a> {
         call.lap("replay");
         let mut fields = Map::new();
         let clean = report.clean();
-        fields.insert("replay".into(), json!(report));
+        // Counts of what went back as journaled (boot 391's end, all listed: about 10 KB, 15 moved files); whole, what
+        // the agent or the user acts on. The journal holds every step, the boot's game-logs folder the moved files.
+        let r = &report;
+        let replay = json!({"undone": r.undone.len(), "recycled": r.recycled.len(), "moved": r.moved.len(),
+            "kept": r.kept, "left": r.left, "unreadable": r.unreadable, "notes": r.notes});
+        fields.insert("replay".into(), replay);
         if !clean {
             return Err((
                 format!("the replay left steps (replay.left): {stays}"),
@@ -2295,6 +2300,7 @@ impl<'a> Session<'a> {
         if let Err(e) = win::rename_no_replace(&path, journal_to) {
             return Err((format!("replayed, but the journal stays: {e}"), fields));
         }
+        call.artifact(journal_to);
         fields.insert("journal".into(), json!(journal_to));
         // A renderdoc launch's swap, checked on its own after the replay: NVIDIA's signed interposer is back.
         if profile::swapped(&bytes)
