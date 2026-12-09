@@ -4,7 +4,8 @@
 //! focus only to the client, at its end. A notice step puts the agent's text on quen's line in the game, so the user
 //! watching it knows which state is on screen (an eye test of timed game_asi flips). Its setup steps that succeed are
 //! noted for `session_launch again`; its teardown runs on every way out once a step ran. The plan (canonical JSON) and
-//! the result are files in the session's capture folder, each with a captures row (Q14). A/B comparisons are `measure_ab` steps: its windows, restore and rows as they are.
+//! the result are files in the session's capture folder, each with a captures row (Q14). A/B comparisons are `measure_ab`
+//! steps: its windows, restore and rows as they are.
 
 use std::fs;
 use std::path::Path;
