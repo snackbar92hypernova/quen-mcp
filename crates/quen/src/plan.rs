@@ -88,7 +88,7 @@ const TEXT_MAX: usize = 200;
 pub fn tool() -> Value {
     json!({
         "name": "run_plan",
-        "description": "Run quen's own tool calls as one call (quen_guide: run_plan). plan: JSON text or an object \
+        "description": "Run quen's own tool calls as one call (quen_guide: run_plan). plan: JSON text or object \
             {tag, setup, steps, teardown, max_s}; each step {\"<tool>\": {its arguments, no token}}, \
             {\"wait\": seconds} or {\"notice\": text} (shown in the game until the next notice; at most 64 \
             bytes). Tools: the game_, world_ and measure_ tools the client doesn't prompt for, and focus to client \
@@ -97,8 +97,8 @@ pub fn tool() -> Value {
             then runs, also after a cancel. A free camera it turned on goes off. estimate_s: fade waits left out; \
             refused over max_s (default 600, at most 3600), and over 300 unless wait: false. check: checks and \
             estimate only. Files with captures rows: <tag>-plan.json, <tag>-result.json (each step's envelope). \
-            start_s: seconds from started (UTC). Refused, nothing run: a bad plan or step, a tag taken; unless check \
-            (then run_refused), the user's controls, a play session.",
+            Rows: start_s (from started), at (UTC). Refused, nothing run: a bad plan or step, a tag taken; unless \
+            check (then run_refused), the user's controls, a play session.",
         "inputSchema": game::schema(json!({
             "plan": {"type": "string", "description": "the plan: JSON text of {tag, setup, steps, teardown, max_s}"},
             "check": {"type": "boolean", "description": "true: check and estimate only, run nothing; also with the user's controls and in a play session"},
@@ -587,9 +587,19 @@ fn run(session: &mut Session, call: &mut Call, args: &Value) -> Result<Fields, D
         );
         return Err(why.into());
     }
-    let (start, started) = (Instant::now(), session::utc_ms(SystemTime::now()));
+    let (start, wall) = (Instant::now(), SystemTime::now());
+    let started = session::utc_ms(wall);
     // A step's start: seconds from the run's (started, UTC).
     let start_s = |t: Instant| json!(((t - start).as_secs_f64() * 100.0).round() / 100.0);
+    // A row's start, also as its time (UTC, finding 158); a step's own `at` (game_asi's: its export's call, after its
+    // checks) as `called_at`.
+    let stamp = |row: &mut Value, t: Instant| {
+        if let Some(own) = row.as_object_mut().and_then(|r| r.remove("at")) {
+            row["called_at"] = own;
+        }
+        row["start_s"] = start_s(t);
+        row["at"] = json!(session::utc_ms(wall + (t - start)));
+    };
     let mut aborted = None;
     let freecam_before = {
         let cx = ctx(session, &token, &[])?;
@@ -660,7 +670,7 @@ fn run(session: &mut Session, call: &mut Call, args: &Value) -> Result<Fields, D
                 envelope["game_back"] = json!(back);
             }
             let mut row = row(phase, i + 1, step, &envelope, t.elapsed().as_secs_f64());
-            row["start_s"] = start_s(t);
+            stamp(&mut row, t);
             // The checks before it: a fade waited out, the game brought back (not in its s).
             if waited >= 0.1 {
                 row["before_s"] = json!((waited * 100.0).round() / 100.0);
@@ -711,7 +721,7 @@ fn run(session: &mut Session, call: &mut Call, args: &Value) -> Result<Fields, D
             &envelope,
             t.elapsed().as_secs_f64(),
         );
-        torn_row["start_s"] = start_s(begun);
+        stamp(&mut torn_row, begun);
         torn.push(torn_row);
         envelope["phase"] = json!("teardown");
         envelope["n"] = json!(i + 1);
@@ -948,6 +958,17 @@ mod tests {
             .collect();
         assert!(starts.is_sorted(), "{starts:?}");
         assert_eq!(out["steps"][1]["start_s"], steps[1]["start_s"], "{out}");
+        // Every row's start as a time too (finding 158): UTC as started, in order, the teardown's included.
+        let ats: Vec<&str> = rows
+            .iter()
+            .chain(out["teardown"].as_array().unwrap())
+            .map(|r| r["at"].as_str().unwrap())
+            .collect();
+        assert!(
+            ats.iter().all(|a| a.ends_with('Z') && a.len() == 24),
+            "{ats:?}"
+        );
+        assert!(ats.is_sorted() && ats[0] >= out["started"].as_str().unwrap());
         let db =
             quen_core::ledger::Ledger::open_readonly(fx.dir.join("data/state/quen.db")).unwrap();
         let sql = "SELECT path, method, id FROM captures WHERE id > ?1 ORDER BY id";
@@ -1101,7 +1122,8 @@ mod tests {
             aborted.starts_with("steps step 4 (focus): no client"),
             "{out}"
         );
-        assert_eq!(out["steps"][0]["status"], "ok", "{out}");
+        // quen's own line, not the game's word (finding 156: modQuen answers "notice shown" to every line).
+        assert_eq!(out["steps"][0]["status"], "notice line shown", "{out}");
         status::poll(&session);
         stop.store(true, Ordering::Relaxed);
         let notices: Vec<String> = server

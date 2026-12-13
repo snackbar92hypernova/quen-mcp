@@ -62,8 +62,9 @@ fn to(session: &Session, call: &mut Call, args: &Value) -> Result<Fields, Done> 
         Some("game") => to_game(&cx, call)?,
         _ => return Err("to must be \"client\" or \"game\"".to_string().into()),
     };
-    // The agent moved the focus itself: the next game call leaves it where it is (status.rs).
-    cx.live.away.set(false);
+    // To the client: the next game call brings the game back first, as after quen's idle focus; to the game: it is back
+    // (status.rs, finding 157).
+    cx.live.away.set(args["to"] == "client");
     call.lap("focus");
     Ok(fields)
 }
@@ -289,7 +290,8 @@ mod tests {
     }
 
     /// Refused, nothing moved: a bad argument, no live session, a wrong token, to client with no window found for the
-    /// client or none now, to game without quen's package (needs) or the game's window.
+    /// client or none now, to game without quen's package (needs) or the game's window. A refusal leaves quen's note that
+    /// the client was brought forward as it was (only a move sets or clears it).
     #[test]
     fn refuses_before_moving_anything() {
         let fx = Fake::new("focus");
@@ -308,8 +310,13 @@ mod tests {
             if !live {
                 session.live = None;
             }
+            let away = |s: &crate::session::Session| s.live.as_ref().is_none_or(|l| l.away.get());
+            if let Some(live) = &session.live {
+                live.away.set(true);
+            }
             let mut call = session.call(conn.clone(), Value::Null, None);
             let done = super::call(&session, &mut call, &args);
+            assert!(away(&session), "{args}");
             session.envelope("focus", call, done)
         };
         for (conn, args, live, why) in [

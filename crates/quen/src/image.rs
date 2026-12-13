@@ -21,7 +21,7 @@ const METRICS: [&str; 4] = ["channels", "luminance", "hue_share", "diff"];
 const CAPTURES_MAX: usize = 32;
 const CROPS_MAX: usize = 16;
 const TABLE_MAX: usize = 64;
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 17] = [
     "token",
     "capture",
     "captures",
@@ -38,6 +38,7 @@ const KEYS: [&str; 16] = [
     "state_label",
     "run_id",
     "note",
+    "brief",
 ];
 
 pub fn tool() -> Value {
@@ -54,9 +55,9 @@ pub fn tool() -> Value {
             and the mean of linear light), luminance (BT.709 Y of linear light: mean, median, p95, max; nits from \
             HDR files, relative from srgb8: sRGB white = 1), hue_share (share of pixels in an HSV hue range), diff \
             (against reference, noise_ref the floor). captures (up to 32), named crops (up to 16), 64 rows at most: \
-            table, a row per capture and crop. Reads files only, each checked against its sha256, on the session \
-            thread: never during a window. Refused, nothing written (any capture): not quen's screenshot or not an \
-            image (an .rdc, a CSV, Nsight's final.png: encoding unknown), the file removed or changed, an argument a \
+            table, a row per capture and crop (brief: numbers only). Reads files only, each checked against its \
+            sha256, on the session thread: never during a window. Refused, nothing written (any capture): not quen's screenshot or not an \
+            image (an .rdc, a CSV, Nsight's final.png), the file removed or changed, an argument a \
             metric doesn't take, a crop off the frame, a reference of another method, encoding, size or display \
             state.",
         "inputSchema": {
@@ -86,6 +87,7 @@ pub fn tool() -> Value {
                 "state_label": {"type": "string", "description": "the rows' A/B label"},
                 "run_id": {"type": "string", "description": "the rows' run id"},
                 "note": {"type": "string", "description": "added to the rows' note"},
+                "brief": {"type": "boolean", "description": "true: the table only, a row of numbers per capture and crop in columns' order; regions, units, paths in the rows"},
             },
             "required": ["metrics"],
             "additionalProperties": false,
@@ -320,7 +322,8 @@ pub(crate) fn call(session: &Session, call: &mut Call, args: &Value) -> Result<F
         }
         (Some(_), Some(_)) => return Err("crop or crops, not both".to_string().into()),
     };
-    let table = map.contains_key("captures") || map.contains_key("crops");
+    let brief = crate::game::flag(args, "brief")?;
+    let table = brief || map.contains_key("captures") || map.contains_key("crops");
     if captures.len() * crops.len() > TABLE_MAX {
         let why = format!(
             "{} captures by {} crops is over {TABLE_MAX} rows",
@@ -390,6 +393,8 @@ pub(crate) fn call(session: &Session, call: &mut Call, args: &Value) -> Result<F
         against.push(other.image(config, key)?);
     }
     let (mut rows, mut listed, mut table_rows) = (Vec::new(), Vec::new(), Vec::new());
+    // brief: per capture and crop, the capture, the crop and its numbers, by their metric's name before the prefixes.
+    let mut numbers: Vec<Vec<(String, Value)>> = Vec::new();
     for ((key, _), main) in captures.iter().zip(&shots) {
         if call.stopped() {
             let why = format!("{} at {key}: nothing written", call.stop_cause());
@@ -443,6 +448,13 @@ pub(crate) fn call(session: &Session, call: &mut Call, args: &Value) -> Result<F
             }
             about.extend(note.clone());
             let row_note = about.join("; ");
+            if brief {
+                let head = [("capture", json!(main.id)), ("crop", json!(crop_name))];
+                let head = head.map(|(k, v)| (k.to_string(), v));
+                let named = values.iter().map(|r| (r.metric.clone(), json!(r.value)));
+                let left = (non_finite > 0).then(|| ("non_finite".to_string(), json!(non_finite)));
+                numbers.push(head.into_iter().chain(named).chain(left).collect());
+            }
             // name, then the crop's name, prefix each metric.
             for prefix in [crop_name, &name].into_iter().flatten() {
                 for r in &mut values {
@@ -485,6 +497,31 @@ pub(crate) fn call(session: &Session, call: &mut Call, args: &Value) -> Result<F
     }
     call.lap("ledger");
     let mut fields = Map::new();
+    // Finding 163: 8 captures by 5 crops of 2 metrics filled an agent's context. A metric a row lacks is null.
+    if brief {
+        let mut columns: Vec<&str> = Vec::new();
+        for (m, _) in numbers.iter().flatten() {
+            if !columns.contains(&m.as_str()) {
+                columns.push(m);
+            }
+        }
+        let table: Vec<Value> = numbers
+            .iter()
+            .map(|n| {
+                let value = |c: &&str| n.iter().find(|(m, _)| m == c).map(|(_, v)| v.clone());
+                json!(
+                    columns
+                        .iter()
+                        .map(|c| value(c).unwrap_or_default())
+                        .collect::<Vec<_>>()
+                )
+            })
+            .collect();
+        fields.insert("columns".into(), json!(columns));
+        fields.insert("table".into(), json!(table));
+        fields.extend(compared);
+        return Ok(fields);
+    }
     if table {
         fields.insert("captures".into(), json!(listed));
         fields.extend(compared);
@@ -912,6 +949,71 @@ pub(crate) mod tests {
                 (&one["values"], &one["crop"]),
                 "{one}"
             );
+        }
+    }
+
+    /// Finding 163: 8 captures by 5 crops of 2 metrics. brief answers the same numbers, a row per capture and crop in
+    /// the columns' order, and none of the regions, units, paths or prefixed names; its envelope is under a third of
+    /// the full one's here (sizes printed).
+    #[test]
+    fn brief_answers_only_the_numbers() {
+        let fx = Fake::new("image-brief");
+        let captures: Vec<i64> = (0..8u8)
+            .map(|i| {
+                let px: Vec<[u8; 3]> = (0..64u8)
+                    .map(|p| [p * 3 + i, 200 - p, i * 20 + p])
+                    .collect();
+                let name = format!("B{i}.png");
+                stored(
+                    &fx,
+                    &name,
+                    &srgb8(8, 8, &px),
+                    "printwindow",
+                    Some(Encoding::Srgb8),
+                )
+            })
+            .collect();
+        let crops: Vec<Value> = (0..5)
+            .map(|c| json!({"name": format!("crop{c}"), "crop": [c, c, 3, 3]}))
+            .collect();
+        let args = json!({"captures": captures, "metrics": ["channels", "luminance"], "crops": crops, "name": "g"});
+        let full = fx.run("measure_image", args.clone());
+        let mut brief_args = args;
+        brief_args["brief"] = json!(true);
+        let brief = fx.run("measure_image", brief_args);
+        assert_eq!(
+            (&full["ok"], &brief["ok"]),
+            (&json!(true), &json!(true)),
+            "{brief}"
+        );
+        let (full_n, brief_n) = (full.to_string().len(), brief.to_string().len());
+        eprintln!("measure_image 8x5x2: full {full_n} bytes, brief {brief_n} bytes");
+        assert!(brief_n * 3 < full_n, "{full_n} {brief_n}");
+        assert!(brief.get("captures").is_none(), "{brief}");
+        let columns: Vec<&str> = brief["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap())
+            .collect();
+        assert_eq!(columns.len(), 2 + 9 + 4, "{columns:?}");
+        let (rows, table) = (
+            brief["table"].as_array().unwrap(),
+            full["table"].as_array().unwrap(),
+        );
+        assert_eq!(rows.len(), 40);
+        for (row, entry) in rows.iter().zip(table) {
+            assert_eq!((&row[0], &row[1]), (&entry["capture"], &entry["crop"]));
+            let crop = entry["crop"].as_str().unwrap();
+            for (c, value) in columns[2..].iter().zip(&row.as_array().unwrap()[2..]) {
+                let metric = format!("g_{crop}_{c}");
+                let want = entry["values"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["metric"] == metric);
+                assert_eq!(Some(value), want.map(|v| &v["value"]), "{metric}");
+            }
         }
     }
 }
