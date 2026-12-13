@@ -43,6 +43,8 @@ pub fn tools() -> Vec<Value> {
     });
     let mut clean = select.clone();
     clean["user_ok"] = json!({"type": "boolean", "description": "true only after the user saw what goes (capture_usage with the same selection) and agreed. Required."});
+    let mut usage = select;
+    usage["brief"] = json!({"type": "boolean", "description": "true: totals only (by_kind, counts of large files and missing rows), no per-file or per-boot list; cleanup as without it"});
     let schema = |props: Value| json!({"type": "object", "properties": props, "additionalProperties": false});
     vec![
         json!({
@@ -56,8 +58,8 @@ pub fn tools() -> Vec<Value> {
                 selection (boots, older_than_days, kinds, capture_ids, missing; every filter given must match, \
                 capture_ids are taken anyway): what capture_clean would take (recycle_bin, ask_delete), the cited \
                 files it keeps, the folders it empties and the rows it marks missing. After session_end, check it \
-                and offer the user a cleanup; never clean on your own.",
-            "inputSchema": schema(select),
+                and offer the user a cleanup; never clean on your own. brief: totals only.",
+            "inputSchema": schema(usage),
         }),
         json!({
             "name": "capture_clean",
@@ -263,11 +265,21 @@ pub fn usage(shared: &Shared, args: &Value) -> Value {
             .as_ref()
             .as_ref()
             .map_err(|e| format!("quen's config: {e}"))?;
-        let select = selection(args, &[])?;
+        let select = selection(args, &["brief"])?;
+        let brief = game::flag(args, "brief")?;
+        // Finding 163: without a selection the lists filled an agent's context. Totals only, each list a count.
+        let totals = |usage: &mut Value| {
+            if brief && let Some(map) = usage.as_object_mut() {
+                map.remove("by_boot");
+                map.remove("by_age");
+                map["large"] = json!(map["large"].as_array().map_or(0, Vec::len));
+            }
+        };
         let found = files(config);
         let (files, missing) = (&found.files, &found.missing);
         let mut out = budget(config, files.iter().map(|f| f.bytes).sum());
-        let usage = disk::usage(files);
+        let mut usage = disk::usage(files);
+        totals(&mut usage);
         out.extend(usage.as_object().cloned().unwrap_or_default());
         let max = recycle_max(&config.capture_root());
         match &max {
@@ -279,6 +291,7 @@ pub fn usage(shared: &Shared, args: &Value) -> Value {
             Err(why) => out.insert("recycle_bin".into(), json!(format!("none: {why}"))),
         };
         let mut leftovers = disk::usage(&found.leftovers);
+        totals(&mut leftovers);
         leftovers["root"] = json!(config.data_root);
         out.insert("leftovers".into(), leftovers);
         if !select.is_empty() {
@@ -304,12 +317,14 @@ pub fn usage(shared: &Shared, args: &Value) -> Value {
                         as that folder holds none of them (or harness is unset)";
             let by = missing.by;
             let ids = &missing.ids[..missing.ids.len().min(50)];
-            out.insert(
-                "missing".into(),
-                json!({"rows": missing.ids.len(), "quen_boots": by[0], "imported_boots": by[1],
+            let mut counts = json!({"rows": missing.ids.len(), "quen_boots": by[0], "imported_boots": by[1],
                        "no_boot": by[2], "in_harness": missing.in_harness,
-                       "unresolved": missing.unresolved, "ids": ids, "note": note}),
-            );
+                       "unresolved": missing.unresolved});
+            if !brief {
+                counts["ids"] = json!(ids);
+                counts["note"] = json!(note);
+            }
+            out.insert("missing".into(), counts);
         }
         if let Some(note) = &found.note {
             out.insert("note".into(), json!(note));
@@ -657,6 +672,31 @@ mod tests {
         // Finding 36: counted by origin; this row is a quen boot's.
         let by = ["quen_boots", "imported_boots", "no_boot"].map(|k| used["missing"][k].clone());
         assert_eq!(by, [json!(1), json!(0), json!(0)], "{used}");
+        // Finding 163: brief keeps the totals and counts, no list but by_kind.
+        let brief = usage(&fx.shared, &json!({"brief": true}));
+        eprintln!(
+            "capture_usage: full {} bytes, brief {} bytes",
+            used.to_string().len(),
+            brief.to_string().len()
+        );
+        for key in ["files", "gb", "by_kind", "budget_gb", "over_budget"] {
+            assert_eq!(brief[key], used[key], "{key}: {brief}");
+        }
+        let lists = [
+            &brief["by_boot"],
+            &brief["by_age"],
+            &brief["missing"]["ids"],
+        ];
+        assert!(lists.iter().all(|l| l.is_null()), "{brief}");
+        assert_eq!(
+            (&brief["large"], &brief["missing"]["rows"]),
+            (&json!(0), &json!(1))
+        );
+        assert_eq!(
+            brief["leftovers"]["files"], used["leftovers"]["files"],
+            "{brief}"
+        );
+        assert!(brief["leftovers"]["by_boot"].is_null(), "{brief}");
         let kinds = used["leftovers"]["by_kind"].as_array().unwrap();
         assert!(
             kinds.contains(&json!({"kind": "session_logs", "files": 2, "gb": 0.0})),

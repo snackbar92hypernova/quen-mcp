@@ -272,6 +272,10 @@ pub struct ReplayReport {
     pub unreadable: Vec<usize>,
     /// A torn last line, interrupted steps, backups kept.
     pub notes: Vec<String>,
+    /// Game-memory steps by kind ([`kind`]): nothing to undo, they ended with the game. The journal holds each (boot
+    /// 370's session_end listed about 140, finding 160).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub ended_with_game: BTreeMap<String, usize>,
 }
 
 impl ReplayReport {
@@ -348,25 +352,7 @@ pub fn replay_with(
             .notes
             .push(format!("step {id} has no done line: it was interrupted"));
     }
-    // Calls of one export (an ASI's mode sets: boot 370's session_end had about 140 notes of them) share one note, the
-    // newest's: the export, its note's index, the newest call's what, and how many.
-    let mut calls: Vec<(&str, usize, &str, usize)> = Vec::new();
     for (i, (id, action)) in steps.iter().enumerate().rev() {
-        if let Action::GameMemory { what, .. } = action
-            && let Some(export) = export_called(what)
-        {
-            match calls.iter_mut().find(|c| c.0 == export) {
-                Some((_, at, last, n)) => {
-                    *n += 1;
-                    report.notes[*at] = format!(
-                        "{export}: {n} calls, the last {}: nothing to undo, they ended with the game",
-                        &last[export.len()..]
-                    );
-                    continue;
-                }
-                None => calls.push((export, report.notes.len(), what, 1)),
-            }
-        }
         if let Err(Why(why)) = undo(fs, &steps[..i], action, elsewhere, &mut report) {
             report.left.push(Left {
                 step: *id,
@@ -418,11 +404,14 @@ pub fn replay_with(
     report
 }
 
-/// The export a game-memory step called: `<module>!<export>` of a `what` that starts so, then `(`, with no space before
-/// it (quen's ASI mode sets: `W3X.asi!W3X_SetMode(1) returned 1`). None for any other step.
-fn export_called(what: &str) -> Option<&str> {
-    let (export, _) = what.split_once('(')?;
-    (export.contains('!') && !export.contains(' ')).then_some(export)
+/// A game-memory step's kind, by its `what`: `asi` for an ASI's mode call (its first word the ASI's file name, with the
+/// export when it ran: `W3X.asi!W3X_SetMode(1) returned 1`), else its first word (`cvar`, `channel`, `mem_patch`, ...).
+fn kind(what: &str) -> &str {
+    let first = what.split(' ').next().unwrap_or(what);
+    match first.to_ascii_lowercase().contains(".asi") {
+        true => "asi",
+        false => first,
+    }
 }
 
 /// Why a step was left as found.
@@ -603,9 +592,9 @@ fn undo(
                 ));
             }
         }
-        Action::GameMemory { what, .. } => report
-            .notes
-            .push(format!("{what}: nothing to undo, it ended with the game")),
+        Action::GameMemory { what, .. } => {
+            *report.ended_with_game.entry(kind(what).into()).or_default() += 1;
+        }
         Action::NewLog { path } => {
             if fs.exists(path) {
                 fs.recycle(path)?;
@@ -988,9 +977,10 @@ mod tests {
         let report = replay(&fs.read(path).unwrap(), &fs);
         assert!(report.clean(), "{report:#?}");
         assert_eq!(report.undone, ["moved P/a back to M/a"]);
+        assert!(report.notes.is_empty(), "{report:#?}");
         assert_eq!(
-            report.notes,
-            [format!("{what}: nothing to undo, it ended with the game")]
+            report.ended_with_game,
+            BTreeMap::from([("cvar".to_string(), 1)])
         );
 
         fs.put(path, "{\"rec\":\"done\",\"id\":1}\n{\"rec\":\"st");
@@ -1060,10 +1050,10 @@ mod tests {
         );
     }
 
-    /// Boot 370: about 140 notes, one per ASI mode set. The calls of one export share one note, at the newest's place,
-    /// with their count and the newest call; one call and every other game write keep their own.
+    /// Boot 370: about 140 notes, one per ASI mode set (finding 160: still 12 KB with a note per cvar write). Game
+    /// writes are counted by kind, an ASI's calls as asi whether they ran or not; no note for any.
     #[test]
-    fn calls_of_one_export_share_one_note() {
+    fn game_writes_are_counted_by_kind() {
         let fs = MemFs::default();
         let path = Path::new("J");
         let mut journal = Journal::create(&fs, path).unwrap();
@@ -1075,6 +1065,8 @@ mod tests {
             "W3X.asi!W3X_SetMode(1) returned 1",
             "W3X.asi!W3X_SetMode(0) returned 1",
             "channel {\"verb\":\"items.add\",\"name\":\"a!b(c)\"}",
+            "W3Z.ASI *_SetMode(1): no such export",
+            "cvar Rendering/X set 1 at 0x20",
         ] {
             let id = journal
                 .step(Action::GameMemory {
@@ -1085,16 +1077,11 @@ mod tests {
             journal.done(id).unwrap();
         }
         let report = replay(&fs.read(path).unwrap(), &fs);
-        let ended = |what: &str| format!("{what}: nothing to undo, it ended with the game");
+        assert!(report.notes.is_empty(), "{report:#?}");
+        let counts = [("asi", 6), ("channel", 1), ("cvar", 1), ("mem_patch", 1)];
         assert_eq!(
-            report.notes,
-            [
-                ended("channel {\"verb\":\"items.add\",\"name\":\"a!b(c)\"}"),
-                "W3X.asi!W3X_SetMode: 4 calls, the last (0) returned 1: nothing to undo, they ended with the game"
-                    .into(),
-                ended("W3Y.asi!W3Y_SetMode(1) returned 1"),
-                ended("mem_patch a at 0x10"),
-            ]
+            report.ended_with_game,
+            BTreeMap::from(counts.map(|(k, n)| (k.to_string(), n)))
         );
     }
 

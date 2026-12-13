@@ -30,7 +30,8 @@
 //!
 //! Idle focus: [`IDLE`] without a call, the agent's controls, the game in front in gameplay or photo mode: quen brings
 //! that connection's client forward as `focus` to client does, unless the config's `idle_focus` is off or it can't. The
-//! agent's next call of a tool that needs the game in front brings it back first ([`back`]).
+//! agent's next call of a tool that needs the game in front brings it back first ([`back`]), as after a `focus` to
+//! client (finding 157).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::time::{Duration, Instant, SystemTime};
@@ -307,8 +308,9 @@ fn show(
 
 /// quen's transition to `state`: lasting, the line says it from now, sent at once when it changed or is due; otherwise
 /// the transition's own notice, if it has one (yours and waiting; measuring from [`MEASURING_MIN`] s; working in a play
-/// session when the user had the controls: hands_take). None: nothing sent; else the game's reply, or why it wasn't
-/// shown. With `call`, its time is `status` in `timing_s`.
+/// session when the user had the controls: hands_take). None: nothing sent; else which line the game showed, in quen's
+/// words (`working line shown`: modQuen answers "notice shown" to every line, finding 156), or why it wasn't shown. With
+/// `call`, its time is `status` in `timing_s`.
 fn send(
     cx: &Ctx,
     call: Option<&mut Call>,
@@ -330,7 +332,7 @@ fn send(
     if !due {
         return None;
     }
-    let shown = show(cx, held, state, lasting);
+    let shown = show(cx, held, state, lasting).map(|_| format!("{} line shown", state.name()));
     if let Some(call) = call {
         call.lap("status");
     }
@@ -682,9 +684,10 @@ pub(crate) fn needs_front(tool: &str) -> bool {
     }
 }
 
-/// After [`idle`] brought the client forward: a call of `tool` that needs the game in front, with the session's token,
-/// brings it back first, as `focus` to game does, once; never while the user has the controls. What that did
-/// (`game_back` in the result), or why it failed: the call's result then. The daemon's log says which, with the time.
+/// After [`idle`] or a `focus` to client brought the client forward: a call of `tool` that needs the game in front, with
+/// the session's token, brings it back first, as `focus` to game does, once; never while the user has the controls.
+/// What that did (`game_back` in the result), or why it failed: the call's result then. The daemon's log says which,
+/// with the time.
 pub(crate) fn back(
     session: &Session,
     call: &Call,
@@ -712,7 +715,7 @@ pub(crate) fn back(
         Err(done) => format!("bringing the game back failed: {}", boot::reason(done)),
     };
     eprintln!(
-        "{} quen: {tool} after idle focus: {how}",
+        "{} quen: {tool} after the client was brought forward: {how}",
         utc_ms(SystemTime::now())
     );
     back.map(Some)
@@ -807,7 +810,10 @@ mod tests {
             hands,
         };
         let agent = cx(Some(Hands::Agent));
-        assert_eq!(set(&agent, None, State::Working).as_deref(), Some("done"));
+        assert_eq!(
+            set(&agent, None, State::Working).as_deref(),
+            Some("working line shown")
+        );
         assert_eq!(set(&agent, None, State::Working), None, "the same state");
         assert!(tick(&agent).is_none(), "not due yet");
         let ago = |d| Some(Instant::now() - d);
@@ -1028,8 +1034,8 @@ mod tests {
         let mut call = session.call(crate::mcp::Conn::nobody(), Value::Null, None);
         assert_eq!(
             measuring(&cx, &mut call, 40, None, &mut None).as_deref(),
-            Some("done"),
-            "the first send's reply"
+            Some("measuring line shown"),
+            "the first send's line"
         );
         let shown = live.status.up.get().unwrap().1;
         // The call's own work before its first window, as measure_ab's settle.
@@ -1379,7 +1385,7 @@ mod tests {
         };
         let mut held = Some(cx.channel().unwrap());
         let shown = measuring(&cx, &mut call, 30, None, &mut held);
-        assert_eq!(shown.as_deref(), Some("notice shown"));
+        assert_eq!(shown.as_deref(), Some("measuring line shown"));
         assert!(held.is_none(), "the held connection carried it");
         assert_eq!(server.join().unwrap().len(), 1);
         assert!(live.status.up.get().is_some());

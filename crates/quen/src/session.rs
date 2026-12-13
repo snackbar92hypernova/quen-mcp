@@ -1673,6 +1673,17 @@ impl<'a> Session<'a> {
             }
             call.lap("mod_set");
         }
+        // The loaded save's time, weather and player, as world_get reads them: its own call, once (finding 164). A read
+        // that fails gives its reason; the launch stands.
+        if spec.save.is_some() {
+            let (read, _) = self.nested(call, "world_get", &json!({"token": token}), false, true);
+            let world = match read {
+                Done::Ok(mut read) => read.remove("world").unwrap_or_default(),
+                done => json!(boot::reason(&done)),
+            };
+            fields.insert("world".into(), world);
+            call.lap("world");
+        }
         // The job's game, held so the state can say when it exits by itself.
         let pid = self.live.as_ref().and_then(|live| {
             let cx = game::Ctx {
@@ -2282,11 +2293,13 @@ impl<'a> Session<'a> {
         call.lap("replay");
         let mut fields = Map::new();
         let clean = report.clean();
-        // Counts of what went back as journaled (boot 391's end, all listed: about 10 KB, 15 moved files); whole, what
-        // the agent or the user acts on. The journal holds every step, the boot's game-logs folder the moved files.
+        // Counts of what went back as journaled (boot 391's end, all listed: about 10 KB, 15 moved files) and of the
+        // game writes that ended with the game (finding 160); whole, what the agent or the user acts on. The journal
+        // holds every step, the boot's game-logs folder the moved files.
         let r = &report;
         let replay = json!({"undone": r.undone.len(), "recycled": r.recycled.len(), "moved": r.moved.len(),
-            "kept": r.kept, "left": r.left, "unreadable": r.unreadable, "notes": r.notes});
+            "ended_with_game": r.ended_with_game, "kept": r.kept, "left": r.left, "unreadable": r.unreadable,
+            "notes": r.notes});
         fields.insert("replay".into(), replay);
         if !clean {
             return Err((

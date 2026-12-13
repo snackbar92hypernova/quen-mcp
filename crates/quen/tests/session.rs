@@ -64,6 +64,11 @@ fn launch_then_end_restores_and_kills_the_game() {
     assert_eq!(fx.calls(), ["keys e", "keys u:200"]);
     assert_eq!(launched["continue_keys"], 1, "{launched}");
     assert_eq!(launched["keys_after_gameplay"], json!([]), "{launched}");
+    // Finding 164: world_get's read once the save loaded; the stand-in game serves no channel, so its reason, and the
+    // launch stands.
+    let world = launched["world"].as_str().unwrap_or_default();
+    assert!(world.contains("command channel"), "{launched}");
+    assert!(launched["timing_s"]["world"].is_number(), "{launched}");
 
     let wrong = quen.tool("session_end", json!({"token": "not-it"}));
     assert_eq!(
@@ -426,6 +431,10 @@ fn a_play_session_runs_on_without_the_client_until_the_game_exits() {
     let launched = launch_with(&mut quen, json!({"mode": "play"}));
     let token = launched["token"].clone();
     assert_eq!(launched["state"]["hands"], "user", "{launched}");
+    assert!(
+        launched.get("world").is_none(),
+        "no save, no read: {launched}"
+    );
     assert!(fx.calls().is_empty(), "no key: {:?}", fx.calls());
     assert_eq!(fx.settings(), SETTINGS, "the user's settings");
     let general = fx.read("game/bin/config/base/general.ini");

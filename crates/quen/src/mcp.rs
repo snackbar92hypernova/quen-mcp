@@ -825,17 +825,17 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "session_launch",
-            "description": "Launch the game for a test or play session; returns the token the session tools need. The \
-                client asks the user on every call (user_ok is only your word): never route around a denial. \
-                session_plan checks the same arguments. Takes the lock, backs up gamesaves, \
-                changes the game's files, each journaled first (dx12user.settings: frame generation and camera \
-                auto-rotate off, the overrides, VSync if asked; the console on; parking; staged files; \
-                ReShade's ini with RenoDX), starts witcher3.exe in a Job Object, waits for the Native Bridge to \
-                register quen's script functions, selects Continue, loads the asked save through modQuen if Continue \
-                loaded another (about 33 s), enters photo mode. Refused, nothing changed: no user_ok, the lock or a \
-                session taken, a bad spec, the game running, harness leftovers, a game build quen doesn't know \
+            "description": "Launch the game for a test or play session; returns the session's token. The client \
+                asks the user on every call (user_ok is only your word): never route around a denial. session_plan \
+                checks the same arguments. Takes the lock, backs up gamesaves, changes the game's files, each \
+                journaled first (dx12user.settings: frame generation and camera auto-rotate off, the overrides, \
+                VSync if asked; the console on; parking; staged files; ReShade's ini with RenoDX), starts \
+                witcher3.exe in a Job Object, waits for the Native Bridge to register quen's functions, selects \
+                Continue, loads the asked save through modQuen if Continue loaded another (about 33 s), enters photo \
+                mode; world: world_get's read. Refused, nothing changed: no user_ok, the lock or a session taken, a \
+                bad spec, the game running, harness leftovers, a game build quen doesn't know \
                 (allow_unknown_build); with needs: the game, the Native Bridge or quen's package (W3Quen.asi + \
-                modQuen) missing or mismatched. Failed after a change: the session ended, everything restored.",
+                modQuen) missing or mismatched. Failed after a change: the session ended, all restored.",
             // Claude Code prompts for this tool on every call, in every permission mode.
             "_meta": {"anthropic/requiresUserInteraction": true},
             "inputSchema": {
@@ -887,10 +887,10 @@ pub(crate) fn tools() -> Value {
             "description": "End the session: turn off a free camera quen read on (freecam), let gamesaves settle, \
                 kill the game's job, replay the journal (restore the files it changed, unpark mods, \
                 recycle staged files and their new logs once copied to game_logs, move their other outputs there: \
-                only what is as quen left it; one the game rewrote is kept beside as .quen-current), release the \
-                lock. replay counts undone, recycled, moved; lists kept, notes, left (why; the journal stays for \
-                session_recover). journal: its file, every step. saves: loaded (the launch's save: present, \
-                unchanged), what the game wrote there since the launch: tainted (written after a memory patch, cvar \
+                only what is as quen left it; one the game rewrote is kept as .quen-current), release the \
+                lock. replay counts undone, recycled, moved, ended_with_game; lists kept, notes, left (why; the \
+                journal stays: session_recover). journal: its file, every step. saves: loaded (the launch's save: \
+                present, unchanged), what the game wrote since the launch: tainted (written after a memory patch, cvar \
                 write or teleport) first, changed (all), deleted (quen's pre-launch copy or null; never written \
                 back), unexpected (not AutoSave/CheckPoint), continue (the newest .sav, what Continue loads; tainted: \
                 a test state): tell the user. Never while the game runs outside quen's job. A play session: refused \

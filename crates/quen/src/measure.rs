@@ -2539,7 +2539,7 @@ fn main() {
             after >= status::HIDE_WAIT,
             "PresentMon started {after:?} after the hide"
         );
-        assert_eq!(out["status"], "notice shown", "{out}");
+        assert_eq!(out["status"], "measuring line shown", "{out}");
         assert_eq!(out["indicator"]["shown_before"], "measuring", "{out}");
         assert!(
             out["timing_s"]["status_hide"].as_f64().unwrap() >= 0.5,
