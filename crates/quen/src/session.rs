@@ -1092,7 +1092,10 @@ impl<'a> Session<'a> {
             "hands_give" => hands::give(self, call, args),
             n if n.starts_with("world_") => game::call(self, call, n, args),
             n @ ("game_keys" | "game_console" | "game_load") => {
-                let done = game::call(self, call, n, args);
+                let mut done = game::call(self, call, n, args);
+                if let (Done::Ok(fields), "game_load") = (&mut done, n) {
+                    self.world(call, &args["token"], fields);
+                }
                 self.guard_after(call, done)
             }
             "game_save" => {
@@ -1673,16 +1676,8 @@ impl<'a> Session<'a> {
             }
             call.lap("mod_set");
         }
-        // The loaded save's time, weather and player, as world_get reads them: its own call, once (finding 164). A read
-        // that fails gives its reason; the launch stands.
         if spec.save.is_some() {
-            let (read, _) = self.nested(call, "world_get", &json!({"token": token}), false, true);
-            let world = match read {
-                Done::Ok(mut read) => read.remove("world").unwrap_or_default(),
-                done => json!(boot::reason(&done)),
-            };
-            fields.insert("world".into(), world);
-            call.lap("world");
+            self.world(call, &json!(token), &mut fields);
         }
         // The job's game, held so the state can say when it exits by itself.
         let pid = self.live.as_ref().and_then(|live| {
@@ -1881,6 +1876,19 @@ impl<'a> Session<'a> {
         ))
     }
 
+    /// The loaded save's time, weather and player, as world_get reads them, into `fields` as `world`: its own call, once
+    /// after a load (finding 164: the launch's; finding 166: game_load's). A read that fails gives its reason; the load
+    /// stands.
+    fn world(&mut self, call: &mut Call, token: &Value, fields: &mut Map<String, Value>) {
+        let (read, _) = self.nested(call, "world_get", &json!({"token": token}), false, true);
+        let world = match read {
+            Done::Ok(mut read) => read.remove("world").unwrap_or_default(),
+            done => json!(boot::reason(&done)),
+        };
+        fields.insert("world".into(), world);
+        call.lap("world");
+    }
+
     /// After an input batch or a scripted load: if gamesaves changed beyond the game's own saves, a key confirmed
     /// something it shouldn't have, so the session ends now, before another key can, the tool's own fields kept. In a
     /// play session the controls go back to the user instead, and nothing is killed.
@@ -2068,7 +2076,7 @@ impl<'a> Session<'a> {
             json!({"file": file, "present": now.contains_key(file),
                 "unchanged": before.is_some() && now.get(file) == before})
         });
-        // What the game's Continue loads next, and whether it is a test state (boot 370's ask): saves stay as they are.
+        // The newest .sav by write time, and whether it is a test state (boot 370's ask): saves stay as they are.
         let next = boot::newest_save(&live.saves)
             .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
             .map(|file| json!({"file": file, "tainted": tainted.contains(&&file)}));

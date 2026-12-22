@@ -830,9 +830,9 @@ pub(crate) fn tools() -> Value {
                 checks the same arguments. Takes the lock, backs up gamesaves, changes the game's files, each \
                 journaled first (dx12user.settings: frame generation and camera auto-rotate off, the overrides, \
                 VSync if asked; the console on; parking; staged files; ReShade's ini with RenoDX), starts \
-                witcher3.exe in a Job Object, waits for the Native Bridge to register quen's functions, selects \
-                Continue, loads the asked save through modQuen if Continue loaded another (about 33 s), enters photo \
-                mode; world: world_get's read. Refused, nothing changed: no user_ok, the lock or a session taken, a \
+                witcher3.exe in a Job Object, waits for the Native Bridge to register quen's functions, loads the \
+                save by name through modQuen (at the main menu, else from gameplay after Continue), enters \
+                photo mode; world: world_get's read. Refused, nothing changed: no user_ok, the lock or a session taken, a \
                 bad spec, the game running, harness leftovers, a game build quen doesn't know \
                 (allow_unknown_build); with needs: the game, the Native Bridge or quen's package (W3Quen.asi + \
                 modQuen) missing or mismatched. Failed after a change: the session ended, all restored.",
@@ -892,8 +892,8 @@ pub(crate) fn tools() -> Value {
                 journal stays: session_recover). journal: its file, every step. saves: loaded (the launch's save: \
                 present, unchanged), what the game wrote since the launch: tainted (written after a memory patch, cvar \
                 write or teleport) first, changed (all), deleted (quen's pre-launch copy or null; never written \
-                back), unexpected (not AutoSave/CheckPoint), continue (the newest .sav, what Continue loads; tainted: \
-                a test state): tell the user. Never while the game runs outside quen's job. A play session: refused \
+                back), unexpected (not AutoSave/CheckPoint), continue (the newest .sav by write time; tainted: a \
+                test state): tell the user. Never while the game runs outside quen's job. A play session: refused \
                 while the game runs, unless close_game; saves.user: the user's saves.",
             "inputSchema": {
                 "type": "object",

@@ -88,20 +88,21 @@ const TEXT_MAX: usize = 200;
 pub fn tool() -> Value {
     json!({
         "name": "run_plan",
-        "description": "Run quen's own tool calls as one call (quen_guide: run_plan). plan: JSON text or object \
+        "description": "Run quen's tool calls as one call (quen_guide: run_plan). plan: JSON text or object \
             {tag, setup, steps, teardown, max_s}; each step {\"<tool>\": {its arguments, no token}}, \
-            {\"wait\": seconds} or {\"notice\": text} (shown in the game until the next notice; at most 64 \
-            bytes). Tools: the game_, world_ and measure_ tools the client doesn't prompt for, and focus to client \
-            as the last step or in teardown; no launch, save, hand-over, cleanup or memory patch. \
+            {\"wait\": seconds} or {\"notice\": text} (shown until the next one; at most 64 bytes). Tools: \
+            the game_, world_ and measure_ tools the client doesn't prompt for, and focus to client last in steps \
+            or in teardown; no launch, save, hand-over, cleanup or memory patch. \
             session_launch again replays setup steps that succeed. A step not ok ends the run (aborted); teardown \
             then runs, also after a cancel. A free camera it turned on goes off. estimate_s: fade waits left out; \
-            refused over max_s (default 600, at most 3600), and over 300 unless wait: false. check: checks and \
+            refused over max_s (default 600, at most 3600), and over 300 unless wait: false. check: checks, \
             estimate only. Files with captures rows: <tag>-plan.json, <tag>-result.json (each step's envelope). \
-            Rows: start_s (from started), at (UTC). Refused, nothing run: a bad plan or step, a tag taken; unless \
-            check (then run_refused), the user's controls, a play session.",
+            Rows: start_s (from started), at (UTC); brief: only those not ok. Refused, nothing run: a bad plan or \
+            step, a tag taken; unless check (then run_refused), the user's controls, a play session.",
         "inputSchema": game::schema(json!({
             "plan": {"type": "string", "description": "the plan: JSON text of {tag, setup, steps, teardown, max_s}"},
             "check": {"type": "boolean", "description": "true: check and estimate only, run nothing; also with the user's controls and in a play session"},
+            "brief": {"type": "boolean", "description": "true: steps and teardown list only the rows not ok; the result file has every step"},
         }), &["plan"]),
     })
 }
@@ -515,8 +516,9 @@ fn run(session: &mut Session, call: &mut Call, args: &Value) -> Result<Fields, D
     let schemas = crate::mcp::tools();
     let token = json!({"token": args["token"]});
     let check = flag(args, "check")?;
+    let brief = flag(args, "brief")?;
     let (plan, folder, run_refused) = {
-        let cx = ctx(session, args, &["plan", "check"])?;
+        let cx = ctx(session, args, &["plan", "check", "brief"])?;
         // A check runs nothing, so it answers in a play session and with the user's controls too (boot 370's ask),
         // saying why a run would be refused; the session thread refuses a run with the user's controls first.
         let run_refused = match (cx.live.play, cx.hands) {
@@ -749,9 +751,13 @@ fn run(session: &mut Session, call: &mut Call, args: &Value) -> Result<Fields, D
     }
     fields.insert("started".into(), json!(started));
     fields.insert("took_s".into(), json!(took));
+    // brief (finding 167): only the rows of steps that weren't ok; every step's whole result is in the result file.
+    let shown = |r: &&Value| !brief || r["ok"] != true;
+    table.retain(|r| shown(&r));
     fields.insert("steps".into(), json!(table));
-    if !torn.is_empty() {
-        fields.insert("teardown".into(), json!(torn));
+    let torn_shown: Vec<&Value> = torn.iter().filter(shown).collect();
+    if !torn_shown.is_empty() {
+        fields.insert("teardown".into(), json!(torn_shown));
     }
     if let Some(why) = &aborted {
         fields.insert("aborted".into(), json!(why));
@@ -1100,6 +1106,67 @@ mod tests {
         assert_eq!(out["aborted"], aborted, "{out}");
         assert_eq!(out["teardown"][1]["ok"], true, "{out}");
         assert!(fx.dir.join("data/captures/s1/ab-result.json").is_file());
+    }
+
+    /// Finding 167: brief leaves the rows of steps that worked out of the answer, not out of the result file; a failed
+    /// row stays whole, and the rest of the answer is as without it.
+    #[test]
+    fn brief_answers_only_the_rows_not_ok() {
+        let fx = photo("plan-brief");
+        let (server, stop) = game(&fx);
+        let mut session = fx.session();
+        // 29 steps that work, then one that fails, as in a 30-step plan.
+        let plan = |tag: &str, brief: bool| {
+            let mut steps: Vec<Value> = (0..29)
+                .map(|i| match i % 2 {
+                    0 => json!({"game_settime": {"day": 1, "hour": i % 24}}),
+                    _ => json!({"game_exec": {"line": format!("step{i}()")}}),
+                })
+                .collect();
+            steps.push(json!({"game_exec": {"line": "nope()"}}));
+            let plan =
+                json!({"tag": tag, "steps": steps, "teardown": [{"game_exec": {"line": "off()"}}]});
+            let mut args = args(plan);
+            args["brief"] = json!(brief);
+            args
+        };
+        let full = run(&mut session, plan("full", false));
+        let brief = run(&mut session, plan("brief", true));
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap();
+        let (full_n, brief_n) = (full.to_string().len(), brief.to_string().len());
+        eprintln!("run_plan 30 steps, the last failed: full {full_n} bytes, brief {brief_n} bytes");
+        assert_eq!(full["steps"].as_array().unwrap().len(), 30, "{full}");
+        assert_eq!(full["teardown"][0]["ok"], true, "{full}");
+        let rows = brief["steps"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{brief}");
+        for key in [
+            "phase", "n", "tool", "ok", "refused", "reason", "est_s", "at",
+        ] {
+            assert!(!rows[0][key].is_null(), "{key}: {brief}");
+            if key != "at" {
+                assert_eq!(rows[0][key], full["steps"][29][key], "{key}: {brief}");
+            }
+        }
+        assert!(brief.get("teardown").is_none(), "{brief}");
+        let aborted = brief["aborted"].as_str().unwrap();
+        assert!(
+            aborted.starts_with("steps step 30 (game_exec): "),
+            "{brief}"
+        );
+        for key in ["started", "took_s", "estimate_s", "timing_s", "artifacts"] {
+            assert!(!brief[key].is_null(), "{key}: {brief}");
+        }
+        let path = brief["result"]["path"].as_str().unwrap();
+        assert!(path.ends_with("brief-result.json"), "{brief}");
+        let result = fs::read_to_string(fx.dir.join("data/captures/s1/brief-result.json")).unwrap();
+        let result: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(
+            result["steps"].as_array().unwrap().len(),
+            31,
+            "every step's, the teardown's too"
+        );
+        assert!(brief_n * 3 < full_n, "{full_n} {brief_n}");
     }
 
     /// A notice step's text (control characters stripped) is quen's line from that step to the next notice step; after

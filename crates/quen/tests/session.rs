@@ -56,12 +56,25 @@ fn launch_then_end_restores_and_kills_the_game() {
         3,
         "{launched}"
     );
-    // Nothing typed at the main menu (letters reach the menu too). Continue (E) loaded the newest save, which is the
-    // one asked for (the newest QuickSave), so nothing was typed at all; then photo mode. Live boot 1: no key of
-    // Continue's after the first push, so none came near gameplay (the pushes carry ticks to compare with).
-    assert_eq!(launched["continued"], "QuickSave.sav", "{launched}");
-    assert!(launched.get("load").is_none(), "{launched}");
-    assert_eq!(fx.calls(), ["keys e", "keys u:200"]);
+    // Nothing typed at the main menu (letters reach the menu too). The save asked for is the newest .sav, and still
+    // loads by name (finding 168: live, Continue came up at another save's place): the load verb at the main menu,
+    // which the stand-in game's missing channel refuses, then Continue (E), then the load typed from gameplay; then
+    // photo mode. Live boot 1: no key of Continue's after the first push, so none came near gameplay (the pushes carry
+    // ticks to compare with).
+    let tried = launched["menu_load"][0]["why"].as_str().unwrap_or_default();
+    assert!(tried.contains("isn't up"), "{launched}");
+    assert_eq!(launched["first_load"], "continue", "{launched}");
+    assert!(launched.get("continued").is_none(), "{launched}");
+    assert_eq!(launched["load"]["save"], "QuickSave", "{launched}");
+    assert_eq!(
+        fx.calls(),
+        [
+            "keys e",
+            "console quenload(QuickSave)",
+            "close",
+            "keys u:200"
+        ]
+    );
     assert_eq!(launched["continue_keys"], 1, "{launched}");
     assert_eq!(launched["keys_after_gameplay"], json!([]), "{launched}");
     // Finding 164: world_get's read once the save loaded; the stand-in game serves no channel, so its reason, and the
@@ -267,8 +280,8 @@ fn saves_written_after_a_memory_write_are_tainted() {
     assert_eq!(patches[0][1], hex(&new));
 }
 
-/// A save that isn't the newest, named as the game's own list names it (lowercase, no `.sav`): Continue loads the
-/// newest first, then the one asked for is typed from gameplay, under its name on disk.
+/// A save that isn't the newest, named as the game's own list names it (lowercase, no `.sav`): without the menu load,
+/// Continue first, then the one asked for is typed from gameplay, under its name on disk.
 #[test]
 fn a_save_that_isnt_the_newest_is_loaded_from_gameplay() {
     let fx = Fixture::new();
@@ -297,7 +310,6 @@ fn a_save_that_isnt_the_newest_is_loaded_from_gameplay() {
     assert_eq!(launched["first_load"], "continue", "{launched}");
     let tried = launched["menu_load"][0]["why"].as_str().unwrap();
     assert!(tried.contains("isn't up"), "{launched}");
-    assert_eq!(launched["continued"], "QuickSave.sav", "{launched}");
     assert_eq!(launched["load"]["save"], "ManualSave_10ad3f", "{launched}");
     assert_eq!(launched["load"]["via"], "console", "{launched}");
     assert_eq!(
@@ -333,7 +345,6 @@ fn a_manual_save_during_the_boot_ends_the_session() {
     );
     assert_eq!(launch["continue_keys"], 1, "{launch}");
     assert_eq!(launch["keys_after_gameplay"], json!([]), "{launch}");
-    assert_eq!(launch["continued"], "ManualSave_1.sav", "{launch}");
     assert_eq!(launch["load"]["save"], "QuickSave", "{launch}");
     assert!(dies(fx.game_pid()));
     fx.assert_restored();
@@ -523,10 +534,11 @@ fn status_and_the_mod_set_see_the_parked_boot() {
         json!(["modAlpha", "W3Fake.asi"]),
         "{status}"
     );
+    // Continue's load (0, 1), the load by name (0, 1), photo mode.
     let state = &status["game_state"];
     assert_eq!(
         (&state["flags"], &state["pushes"], &state["photo"]),
-        (&json!(129), &json!(3), &json!(true)),
+        (&json!(129), &json!(5), &json!(true)),
         "{state}"
     );
     assert_eq!(state["bits"], json!(["valid", "photo"]));
@@ -794,6 +806,10 @@ fn again_relaunches_the_last_spec_with_rebuilt_files_and_its_setup() {
     let token = launched["token"].clone();
     let load = quen.tool("game_load", json!({"token": token, "save": "QuickSave"}));
     assert_eq!(load["ok"], true, "{load}");
+    // Finding 166: world_get's read after the load; the stand-in game serves no channel, so its reason, and the load
+    // stands.
+    let world = load["world"].as_str().unwrap_or_default();
+    assert!(world.contains("command channel"), "{load}");
     fs::write(&asi, "build 2").unwrap();
     let mut extra = again(&token);
     extra["save"] = json!("QuickSave");
@@ -831,7 +847,8 @@ fn again_relaunches_the_last_spec_with_rebuilt_files_and_its_setup() {
     );
     let loads = fx.calls();
     let loads = loads.iter().filter(|c| *c == "console quenload(QuickSave)");
-    assert_eq!(loads.count(), 2, "{:?}", fx.calls());
+    // Each launch loads its save by name (finding 168), and a game_load follows each: the test's, then the setup's.
+    assert_eq!(loads.count(), 4, "{:?}", fx.calls());
     let ended = quen.tool("session_end", json!({"token": relaunched["token"]}));
     assert_eq!(ended["ok"], true, "{ended}");
     fx.assert_restored();
@@ -1675,7 +1692,7 @@ fn quen_works_the_same_with_or_without_the_w3_game_state_bridge() {
             );
         }
         json!({
-            "launch": [launched["ok"].clone(), launched["continued"].clone(), launched["load"]["flags_after"].clone()],
+            "launch": [launched["ok"].clone(), launched["first_load"].clone(), launched["load"]["flags_after"].clone()],
             "state": status["game_state"]["flags"],
             "keys": keys["ok"],
             "console": console["ok"],

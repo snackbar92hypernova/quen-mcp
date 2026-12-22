@@ -665,8 +665,8 @@ pub(crate) const PACKAGE: Dep = Dep {
     name: "quen in-game package",
     required: true,
     enables: "every session: quen's game state (session_launch waits for gameplay by it, game_load confirms a load \
-        by it, game_console and game_keys focus check it), and its command channel: game_load and a launch of a save \
-        that isn't the newest, game_listsaves, game_pause, game_settime, game_weather, game_teleport, game_camera \
+        by it, game_console and game_keys focus check it), and its command channel: game_load and a launch's menu \
+        load, game_listsaves, game_pause, game_settime, game_weather, game_teleport, game_camera \
         and (from quen-w3 0.1.2) sweep_play; from quen-w3 0.1.3, session_launch profiler tracy:NAME; from quen-w3 \
         0.1.4, game_save; from quen-w3 0.1.5, world_get; from quen-w3 0.1.6, the menu focus to game closes; from \
         quen-w3 0.1.8, hands_give's notice in the game; from quen-w3 0.1.9, game_photo; from quen-w3 0.1.10, \

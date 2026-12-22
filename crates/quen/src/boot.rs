@@ -1,8 +1,8 @@
 //! The native boot, ported from the harness's `ini_session.py boot`: the checked launch spec and
 //! its file plan (quen-core's [`boot`](quen_core::boot)), the command that starts the game in the session's job, and the
-//! in-game part: the game's window, ReShade's add-on line, the save asked for loaded at the main menu through the
-//! command channel, or Continue (one key) and then that save from gameplay (game_load) when Continue loaded another,
-//! and photo mode. Not ported,
+//! in-game part: the game's window, ReShade's add-on line, the save asked for loaded by name at the main menu through
+//! the command channel, or else Continue (one key) and then that save by name from gameplay (game_load), and photo
+//! mode. Not ported,
 //! on purpose: the menu and photo-UI OCR (Continue and modQuen replace the Load Game list; hiding the photo UI needs a
 //! check OCR gave), the ORB scene check (its references were shots in the SKIV library: quen's own capture is its only
 //! capture path, and nothing here binds, presses or reads SKIV's or ReShade's screenshot keys), the harness's test mod
@@ -48,8 +48,9 @@ const RESHADE_MAX: Duration = Duration::from_secs(60);
 const MENU_FIRST: Duration = Duration::from_secs(25);
 const MENU_EVERY: Duration = Duration::from_secs(2);
 const CONTINUE_MAX: Duration = Duration::from_secs(300);
-/// [unproven live] A named save that isn't the newest loads at the main menu through the channel's load verb (the game
-/// ticks there, live boot 3) in place of Continue: tried at a key's turn, up to `MENU_LOAD_TRIES` times while the game
+/// The save asked for loads by name at the main menu through the channel's load verb (the game ticks there, live boot
+/// 3), never by Continue alone (live: Continue after quen named the newest .sav came up at another save's place; the
+/// load verb loaded that save at its own): tried at a key's turn, up to `MENU_LOAD_TRIES` times while the game
 /// refuses it or doesn't answer (a Space between tries passes the start screen, which takes any key), then Continue.
 /// Once the game took it, only Space for `MENU_LOAD_GRACE` (at the main menu E selects Continue), then E and Space
 /// again if no state shows. ponytail: guesses until a live boot times a menu load.
@@ -795,10 +796,8 @@ fn find_save(dir: &Path, name: Option<&str>) -> Result<PathBuf, String> {
     }
 }
 
-/// The newest `.sav` in `dir`: the one the main menu's Continue loads, as the harness took it.
-/// ponytail: by write time. The first experiment boot saw a save in the game's own list with no file in gamesaves (a
-/// cloud one [I]); were such a one the newest, Continue would load it while this names another, and the save asked for
-/// would then be typed unless it is this one.
+/// The newest `.sav` in `dir` by write time (session_end's `saves.continue`). Not what the main menu's Continue loads:
+/// live, Continue came up at another save's place than this one's.
 pub(crate) fn newest_save(dir: &Path) -> Option<PathBuf> {
     let all = saves::snapshot(dir);
     all.iter()
@@ -854,8 +853,9 @@ pub(crate) fn listing(dir: &Path) -> Result<Vec<Entry>, String> {
 }
 
 /// The in-game part of the boot, once the game was started in the live session's job: its window, ReShade's add-on
-/// line (with RenoDX), Continue (E and Space by turns until quen's state log's first push, then no key) until plain
-/// gameplay, the save asked for through game_load if Continue loaded another, the saves guard, then photo mode. Its
+/// line (with RenoDX), the save asked for by the load verb at the main menu, else Continue (E and Space by turns until
+/// quen's state log's first push, then no key) until plain gameplay and then that save through game_load, the saves
+/// guard, then photo mode. Its
 /// results go into `fields`, the launch's, so a failed launch keeps them too (live boot 2: the Continue keys). Err says
 /// why the session must end; `game_text` then quotes the launch's logs, when it failed on what they hold. `game`: the
 /// process the launch started.
@@ -1075,8 +1075,8 @@ fn play_steps(
         return Ok(());
     };
     // Letters typed at the main menu act on it (the first experiment boot: the `e` of a console line selected
-    // Continue), so nothing is typed before gameplay. Continue (one key) loads the newest save; the one asked for is
-    // typed from gameplay if it differs.
+    // Continue), so nothing is typed before gameplay. The save asked for loads by name: the load verb at the main menu,
+    // else, after Continue (one key; which save it loads quen doesn't know), game_load from gameplay.
     //
     // No key may reach gameplay (live boot 1: a Space after the load made Geralt jump; in gameplay Space jumps or rolls,
     // E interacts). Keys go out only before the state log's first push of this launch, read again before each key:
@@ -1086,7 +1086,6 @@ fn play_steps(
     // latency. From the first push nothing is sent: input.settings binds no loading-screen skip, every key the game's
     // menus skip or select with acts in gameplay (Space, Enter, Escape, E), and boot 1's console-started loads reached
     // gameplay with no key at all. ponytail: a load that ends in a scene waits for CONTINUE_MAX; it needs a skip then.
-    let newest = newest_save(save.parent().unwrap_or(Path::new(".")));
     let in_game = || {
         let flags = game::state_flags(&config, launched);
         !flags.is_empty() && bridge_log::loaded_after(&[&[0][..], &flags].concat(), 0)
@@ -1101,7 +1100,7 @@ fn play_steps(
     // The menu load (MENU_LOAD_TRIES): its tries' replies, whether to try again, when the game took one, and whether an
     // E went after that (then Continue may have loaded instead).
     let stem = save.file_stem().unwrap_or_default().to_string_lossy();
-    let (mut tries, mut menu_open) = (Vec::new(), newest.as_deref() != Some(save));
+    let (mut tries, mut menu_open) = (Vec::new(), true);
     let (mut taken, mut e_after): (Option<Instant>, bool) = (None, false);
     // When the first try first looked at the game's save list (SAVE_LIST_MAX).
     let mut listing: Option<Instant> = None;
@@ -1178,9 +1177,11 @@ fn play_steps(
     if tries.len() > 1 {
         fields.insert("menu_load_tries".into(), json!(tries.len()));
     }
-    let first_load = match menu_loaded {
-        true => "the load verb at the main menu",
-        false => "continue",
+    // Which save Continue loaded quen doesn't know, nor which load an E after a taken menu load let through.
+    let first_load = match (taken.is_some(), e_after) {
+        (true, false) => "the load verb at the main menu",
+        (true, true) => "the load verb at the main menu or continue",
+        (false, _) => "continue",
     };
     fields.insert("first_load".into(), json!(first_load));
     fields.insert("continue_keys".into(), json!(sent.len()));
@@ -1189,27 +1190,18 @@ fn play_steps(
         "keys_after_gameplay".into(),
         json!(after_gameplay(&sent, &pushes)),
     );
-    let name = |p: &Path| {
-        p.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    };
-    let continued_with = newest.as_deref().filter(|_| !menu_loaded).map(name);
-    fields.insert("continued".into(), json!(continued_with));
     continued?;
-    if !menu_loaded && newest.as_deref() != Some(save) {
-        // From gameplay: game_load sends the load verb, or, without the channel, types it where typing is safe and
-        // returns once its console closed (the first experiment boot: the console stays open after a console-started
-        // load), so no key of the boot's reaches the console.
+    if !menu_loaded {
+        // From gameplay, whatever Continue loaded: game_load sends the load verb, or, without the channel, types it
+        // where typing is safe and returns once its console closed (the first experiment boot: the console stays open
+        // after a console-started load), so no key of the boot's reaches the console.
         ready(call)?;
-        let save = name(save);
-        let args = json!({"token": token, "save": save});
+        let args = json!({"token": token, "save": stem});
         match game::call(session, call, "game_load", &args) {
             Done::Ok(load) => {
                 fields.insert("load".into(), json!(load));
             }
-            done => return Err(format!("loading {save}: {}", reason(&done))),
+            done => return Err(format!("loading {stem}: {}", reason(&done))),
         }
     }
     session.guard_saves()?;

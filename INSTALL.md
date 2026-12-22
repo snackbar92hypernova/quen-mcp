@@ -98,7 +98,7 @@ Your config, ledger, logs and captures stay. When a new quen changes the ledger'
 | Part | Files | What quen uses it for | Where to get it |
 |---|---|---|---|
 | Witcher Native Bridge 2.0 | `bin\x64_dx12\WitcherNativeBridge.asi` and the ASI loader in its download (`dinput8.dll`; an Ultimate ASI Loader named `winmm.dll` works too) | lets the scripts of quen's package call its ASI | public, on Nexus Mods. Needs the Microsoft Visual C++ Redistributable (x64). |
-| quen's in-game package | `bin\x64_dx12\W3Quen.asi`, `Mods\modQuen` | tells quen whether the game is in gameplay, a menu, a loading screen or photo mode; loads a save by name (`game_load`, and a launch of a save that isn't the newest); later the command channel into the game | `quen-w3-<version>.zip` from the GitHub Releases of quen-mcp. Unzip it into the game folder, or install it with Vortex ([With Vortex](#with-vortex)). |
+| quen's in-game package | `bin\x64_dx12\W3Quen.asi`, `Mods\modQuen` | tells quen whether the game is in gameplay, a menu, a loading screen or photo mode; loads a save by name (`game_load`, and every launch with a save); later the command channel into the game | `quen-w3-<version>.zip` from the GitHub Releases of quen-mcp. Unzip it into the game folder, or install it with Vortex ([With Vortex](#with-vortex)). |
 
 - Both are needed for every launch.
 - quen doesn't need the W3 Game State Bridge and reads nothing of it. Like any mod whose script imports from its own ASI, its two parts are parked together (both named, or both under `ALL`), never one alone: one without the other breaks the game's script compile.

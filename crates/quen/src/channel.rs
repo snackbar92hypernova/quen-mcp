@@ -1366,8 +1366,8 @@ pub(crate) mod tests {
         assert_eq!(server.join().unwrap().len(), 4);
     }
 
-    /// game_load sends the load verb and confirms the load on quen's state: nothing typed, no console to close. A load
-    /// the game didn't take in time is refused, nothing typed either.
+    /// game_load sends the load verb and confirms the load on quen's state: nothing typed, no console to close; then
+    /// world_get's read, as `world` (finding 166). A load the game didn't take in time is refused, nothing typed either.
     #[test]
     fn game_load_goes_through_the_channel() {
         let fx = served("channel-load");
@@ -1376,8 +1376,13 @@ pub(crate) mod tests {
         let answered = std::sync::atomic::AtomicUsize::new(0);
         let server = fake_game(
             &token(&fx),
-            2,
+            3,
             Box::new(move |r| {
+                if r.verb == (Verb::WorldGet {}) {
+                    let world =
+                        json!({"player": {"pos": [1, 2, 3], "heading": 0}, "weather": "WT_Clear"});
+                    return vec![reply(r.id, true, "ok", Some(world))];
+                }
                 if answered.fetch_add(1, Ordering::SeqCst) > 0 {
                     return vec![reply(
                         r.id,
@@ -1397,14 +1402,19 @@ pub(crate) mod tests {
                 )]
             }),
         );
-        let out = fx.run(
-            "game_load",
-            json!({"token": "tok", "save": "quicksave.sav"}),
-        );
+        // As the session thread runs the tool.
+        let mut session = fx.session();
+        let call = session.call(crate::mcp::Conn::nobody(), Value::Null, None);
+        let args = json!({"token": "tok", "save": "quicksave.sav"});
+        let (done, each) = session.nested(&call, "game_load", &args, false, true);
+        let out = session.envelope("game_load", each, done);
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(out["via"], "channel", "{out}");
         assert_eq!(out["reply"], "loading the save matching quicksave", "{out}");
         assert_eq!(out["flags_after"], json!(["valid"]), "{out}");
+        assert_eq!(out["world"]["weather"], "WT_Clear", "{out}");
+        assert!(out["timing_s"]["world"].is_number(), "{out}");
+        drop(session);
         let late = fx.run("game_load", json!({"token": "tok", "save": "QuickSave"}));
         assert_eq!(late["refused"], true, "{late}");
         assert!(
@@ -1415,7 +1425,7 @@ pub(crate) mod tests {
         let load = Verb::Load {
             save: "quicksave".into(),
         };
-        assert_eq!(verbs[0], load);
+        assert_eq!(verbs[..2], [load, Verb::WorldGet {}]);
         assert!(fx.calls().is_empty(), "typed: {:?}", fx.calls());
     }
 
