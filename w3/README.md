@@ -235,7 +235,7 @@ quen's lasting status line in a HUD movie of quen's own, styled like the HUD, wh
 
 Exec functions need `DBGConsoleOn=true` (in `bin\config\base\console.ini`).
 - `quenload(FILENAME)` loads the save whose filename is FILENAME. Case doesn't matter, and `.sav` is optional on both sides. Exactly one match loads it; 0 or more than 1 match loads nothing and says why on screen (`quen: 0 of N saves match X, not loading`). Leave `.sav` out: whether the console takes a dot (or spaces) in an unquoted argument is untested.
-- `quenlast()` loads the newest save, like the menu's Continue.
+- `quenlast()` loads the newest save.
 - `quensaves()` writes every save filename to the log (channel `Quen`) and shows the count and the first 20 filenames on screen.
 
 How the loads work:

@@ -82,13 +82,13 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "game_load",
-            "description": "Load a save inside the running session, from gameplay or photo mode: sends the load \
-                verb through quen's command channel (via: channel), then waits until quen's state log shows a load begin \
-                and then plain gameplay (up to 3 min). Only when the channel isn't up (channel_down), it types modQuen's \
-                console command `quenload(<save>)` instead (via: console, as game_console types; the game must be in \
-                front) and closes the console once gameplay is back. Refused, nothing sent: wrong token, a save that isn't \
-                exactly one file in gamesaves or has a character other than letters, digits, _ and -, not in gameplay or \
-                photo mode, the game refused it (not one save of that name in its own list; the reason lists the \
+            "description": "Load a save from gameplay or photo mode: sends the load verb through quen's command \
+                channel (via: channel), then waits until quen's state log shows a load begin and then plain gameplay \
+                (up to 3 min); world: world_get's read then (or why not). When the channel isn't up (channel_down), \
+                it types modQuen's console command `quenload(<save>)` instead (via: console, as game_console types; \
+                the game must be in front) and closes the console once gameplay is back. Refused, nothing sent: wrong \
+                token, a save that isn't exactly one file in gamesaves or has a character other than letters, digits, _ and -, not in gameplay or \
+                photo mode, the game refused it (not one save of that name in its list; the reason lists \
                 matches) or didn't take it in time (expired, queue full); with needs: quen's in-game package not \
                 installed. Failed: no reply within 5 s, no load began within 20 s, the typed line didn't show on the prompt, the load didn't reach \
                 gameplay (a 4.04 save's migration notice waits for Enter), or the console didn't close.",
