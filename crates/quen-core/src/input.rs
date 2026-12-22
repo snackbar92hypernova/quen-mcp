@@ -31,6 +31,8 @@ pub enum Event {
     Key { name: String, sc: u16, up: bool },
     /// A pause; `why` is w3ctl's label (hold, gap, wait) or console_type's (tap, shift, settle).
     Sleep { ms: u64, why: &'static str },
+    /// A relative mouse move (mickeys) and wheel turn (notches, positive away from the user), from `move:` and `wheel:`.
+    Mouse { dx: i32, dy: i32, wheel: i32 },
 }
 
 const NAMED: [(&str, u16); 33] = [
@@ -68,6 +70,82 @@ const NAMED: [(&str, u16); 33] = [
     ("tilde", GRAVE),
     ("console", GRAVE),
 ];
+
+/// The mouse buttons, as codes past every scancode: they go through holds, chords and `push:` / `release:` as keys do,
+/// and the Windows layer sends them as mouse buttons. The game binds some actions only to one (the crossbow's
+/// ThrowItem: the middle button).
+pub const BUTTON: u16 = 0x1000;
+const BUTTONS: [(&str, u16); 3] = [
+    ("lmb", BUTTON + 1),
+    ("rmb", BUTTON + 2),
+    ("mmb", BUTTON + 3),
+];
+/// The largest move a `move:` token may ask for, each way, and its most steps' pace.
+const MAX_MOVE: i32 = 20_000;
+const MOVE_STEP_MS: u64 = 10;
+
+/// A key token's code: a scancode, or a mouse button's [`BUTTON`] code.
+fn key_code(name: &str) -> Option<u16> {
+    scancode(name).or_else(|| BUTTONS.iter().find(|(n, _)| *n == name).map(|&(_, b)| b))
+}
+
+/// `move:dx,dy` (at once) or `move:dx,dy,ms` (spread over ms, a step every `MOVE_STEP_MS`), and `wheel:n`.
+fn mouse(token: &str, verb: &str, rest: &str) -> Result<Vec<Event>, String> {
+    let nums: Vec<i64> = rest
+        .split(',')
+        .map(|n| {
+            n.trim()
+                .parse::<i64>()
+                .map_err(|_| format!("token {token:?}: {n:?} is not a whole number"))
+        })
+        .collect::<Result<_, _>>()?;
+    if verb == "wheel" {
+        return match nums[..] {
+            [n] if (-20..=20).contains(&n) => Ok(vec![Event::Mouse {
+                dx: 0,
+                dy: 0,
+                wheel: n as i32,
+            }]),
+            _ => Err(format!(
+                "token {token:?}: wheel:n takes one count of notches, -20 to 20"
+            )),
+        };
+    }
+    let (dx, dy, ms) = match nums[..] {
+        [dx, dy] => (dx, dy, 0),
+        [dx, dy, ms] if (0..=MAX_MS as i64).contains(&ms) => (dx, dy, ms as u64),
+        _ => {
+            return Err(format!(
+                "token {token:?}: move:dx,dy or move:dx,dy,ms (ms up to {MAX_MS})"
+            ));
+        }
+    };
+    let limit = i64::from(MAX_MOVE);
+    if dx.abs() > limit || dy.abs() > limit {
+        return Err(format!(
+            "token {token:?}: a move goes up to {MAX_MOVE} each way"
+        ));
+    }
+    let steps = (ms / MOVE_STEP_MS).max(1) as i64;
+    let mut plan = Vec::new();
+    let (mut x, mut y) = (0, 0);
+    for step in 1..=steps {
+        let (nx, ny) = (dx * step / steps, dy * step / steps);
+        if step > 1 {
+            plan.push(Event::Sleep {
+                ms: MOVE_STEP_MS,
+                why: "move",
+            });
+        }
+        plan.push(Event::Mouse {
+            dx: (nx - x) as i32,
+            dy: (ny - y) as i32,
+            wheel: 0,
+        });
+        (x, y) = (nx, ny);
+    }
+    Ok(plan)
+}
 
 /// w3ctl's scancode table: a-z, 0-9, f1-f12 and the names above (lower case).
 pub fn scancode(name: &str) -> Option<u16> {
@@ -115,9 +193,69 @@ pub fn plan<S: AsRef<str>>(
 ) -> Result<Vec<Event>, String> {
     let mut plan = Vec::new();
     let mut keyed = false;
+    // The keys `push:` holds down and `release:` hasn't let go yet, in the order they went down.
+    let mut down: Vec<(String, u16)> = Vec::new();
     for token in tokens {
         let token = token.as_ref();
         let lower = token.to_lowercase();
+        if let Some((verb @ ("move" | "wheel"), rest)) = lower.split_once(':') {
+            plan.extend(mouse(token, verb, rest)?);
+            continue;
+        }
+        if let Some((verb @ ("push" | "release"), rest)) = lower.split_once(':') {
+            let pushing = verb == "push";
+            let named: Vec<&str> = if rest == "all" && !pushing {
+                down.iter().rev().map(|(k, _)| k.as_str()).collect()
+            } else {
+                rest.split('+').collect()
+            };
+            let mut keys = Vec::new();
+            for k in named {
+                let sc = match k {
+                    "console" => console,
+                    "win" | "lwin" | "rwin" => {
+                        return Err(format!(
+                            "{k:?}: the Windows key acts on Windows, not the game; refused"
+                        ));
+                    }
+                    _ => key_code(k).ok_or(format!("token {token:?}: unknown key {k:?}"))?,
+                };
+                let held = down.iter().any(|(h, _)| h == k)
+                    || (pushing && keys.iter().any(|(h, _)| h == k));
+                if pushing && held {
+                    return Err(format!("token {token:?}: {k:?} is already down"));
+                }
+                if !pushing && !held {
+                    return Err(format!("token {token:?}: {k:?} is not down"));
+                }
+                keys.push((k.to_string(), sc));
+            }
+            if pushing {
+                let mut all: Vec<&str> = down.iter().map(|(k, _)| k.as_str()).collect();
+                all.extend(keys.iter().map(|(k, _)| k.as_str()));
+                if acts_on_windows(&all) {
+                    return Err(format!(
+                        "token {token:?}: that chord acts on Windows, not the game (Alt+Tab, Alt+Esc, Alt+F4,                          Ctrl+Esc, Ctrl+Shift+Esc, Ctrl+Alt+any); refused"
+                    ));
+                }
+            }
+            if keys.is_empty() {
+                continue;
+            }
+            for (name, sc) in &keys {
+                plan.push(Event::Key {
+                    name: name.clone(),
+                    sc: *sc,
+                    up: !pushing,
+                });
+                if pushing {
+                    down.push((name.clone(), *sc));
+                } else {
+                    down.retain(|(h, _)| h != name);
+                }
+            }
+            continue;
+        }
         let (name, ms) = lower.split_once(':').unwrap_or((&lower, ""));
         let ms = match ms {
             "" => None,
@@ -141,8 +279,8 @@ pub fn plan<S: AsRef<str>>(
                 "win" | "lwin" | "rwin" => Err(format!(
                     "{k:?}: the Windows key acts on Windows, not the game; refused"
                 )),
-                _ => scancode(k).map(|sc| (k, sc)).ok_or(format!(
-                    "unknown key {k:?}; known: a-z 0-9 f1-f12 and {}",
+                _ => key_code(k).map(|sc| (k, sc)).ok_or(format!(
+                    "unknown key {k:?}; known: a-z 0-9 f1-f12, {}, lmb rmb mmb",
                     NAMED.map(|(n, _)| n).join(" ")
                 )),
             })
@@ -173,6 +311,10 @@ pub fn plan<S: AsRef<str>>(
         plan.extend(keys.iter().rev().map(|k| key(k, true)));
         keyed = true;
     }
+    // A key still pushed at the end comes up, last first: no plan leaves a key down.
+    for (name, sc) in down.into_iter().rev() {
+        plan.push(Event::Key { name, sc, up: true });
+    }
     Ok(plan)
 }
 
@@ -180,6 +322,11 @@ pub fn plan<S: AsRef<str>>(
 pub fn describe(event: &Event) -> String {
     match event {
         Event::Sleep { ms, why } => format!("sleep {ms:>5} ms  ({why})"),
+        Event::Mouse { dx, dy, wheel: 0 } => format!("mouse move  {dx:+} {dy:+}"),
+        Event::Mouse { wheel, .. } => format!("mouse wheel {wheel:+}"),
+        Event::Key { name, sc, up } if *sc >= BUTTON => {
+            format!("mouse {:<4} {name}", if *up { "up" } else { "down" })
+        }
         Event::Key { name, sc, up } => format!(
             "key   {:<4}  {name:<9} sc=0x{:02X}{}",
             if *up { "up" } else { "down" },
@@ -505,6 +652,103 @@ mod tests {
         }
     }
 
+    /// `push:` and `release:` overlap holds: a key stays down across the taps and waits between them.
+    #[test]
+    fn pushed_keys_overlap_other_keys() {
+        assert_eq!(
+            lines(&[
+                "push:w",
+                "wait:300",
+                "push:lshift+a",
+                "wait:200",
+                "release:a",
+                "release:all"
+            ]),
+            [
+                "key   down  w         sc=0x11",
+                "sleep   300 ms  (wait)",
+                "key   down  lshift    sc=0x2A",
+                "key   down  a         sc=0x1E",
+                "sleep   200 ms  (wait)",
+                "key   up    a         sc=0x1E",
+                "key   up    lshift    sc=0x2A",
+                "key   up    w         sc=0x11",
+            ]
+        );
+        // A key still down at the end comes up, last first; a tap between pushes holds nothing extra.
+        assert_eq!(
+            lines(&["push:w", "e:100"]),
+            [
+                "key   down  w         sc=0x11",
+                "key   down  e         sc=0x12",
+                "sleep   100 ms  (hold)",
+                "key   up    e         sc=0x12",
+                "key   up    w         sc=0x11",
+            ]
+        );
+        for bad in [
+            "push:w+w",
+            "release:w",
+            "push:nokey",
+            "push:win",
+            "push:alt+tab",
+        ] {
+            assert!(plan(&[bad], HOLD_MS, GAP_MS, GRAVE).is_err(), "{bad:?}");
+        }
+        assert!(plan(&["push:alt", "push:tab"], HOLD_MS, GAP_MS, GRAVE).is_err());
+        assert!(plan(&["push:w", "push:w"], HOLD_MS, GAP_MS, GRAVE).is_err());
+    }
+
+    #[test]
+    fn mouse_buttons_moves_and_wheel() {
+        // A button is held, chorded and pushed as a key is; the aim held while the camera turns.
+        assert_eq!(
+            lines(&[
+                "push:mmb",
+                "move:30,-10,20",
+                "release:mmb",
+                "lmb:100",
+                "wheel:-2"
+            ]),
+            [
+                "mouse down mmb",
+                "mouse move  +15 -5",
+                "sleep    10 ms  (move)",
+                "mouse move  +15 -5",
+                "mouse up   mmb",
+                "mouse down lmb",
+                "sleep   100 ms  (hold)",
+                "mouse up   lmb",
+                "mouse wheel -2",
+            ]
+        );
+        assert_eq!(lines(&["lshift+rmb"])[1], "mouse down rmb");
+        // An uneven move still adds up to what was asked.
+        let moved: (i32, i32) = plan(&["move:7,-3,30"], HOLD_MS, GAP_MS, GRAVE)
+            .unwrap()
+            .iter()
+            .fold((0, 0), |(x, y), e| match e {
+                Event::Mouse { dx, dy, .. } => (x + dx, y + dy),
+                _ => (x, y),
+            });
+        assert_eq!(moved, (7, -3));
+        // A button still pushed at the end comes up.
+        assert_eq!(lines(&["push:rmb"]).last().unwrap(), "mouse up   rmb");
+        for bad in [
+            "move:1",
+            "move:a,b",
+            "move:1,2,3,4",
+            "move:99999,0",
+            "move:1,1,70000",
+            "wheel:50",
+            "wheel:1,2",
+            "push:mmb+mmb",
+            "release:lmb",
+        ] {
+            assert!(plan(&[bad], HOLD_MS, GAP_MS, GRAVE).is_err(), "{bad:?}");
+        }
+    }
+
     /// The security review: nothing game_keys sends may act on Windows itself.
     #[test]
     fn keys_that_act_on_windows_are_refused() {
@@ -547,7 +791,7 @@ mod tests {
         plan.iter()
             .filter_map(|e| match e {
                 Event::Key { sc, up, .. } => Some((*sc, *up)),
-                Event::Sleep { .. } => None,
+                _ => None,
             })
             .collect()
     }

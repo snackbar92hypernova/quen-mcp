@@ -176,17 +176,15 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "game_keys",
-            "description": "Send keys to the game: SendInput scancodes to the game's own window, only while it is \
-                in front, checked before every key. Tokens: a-z 0-9 f1-f12 space enter escape tab backspace arrows \
-                (up down left right) insert delete home end pgup pgdn lshift rshift lctrl rctrl lalt ralt period minus \
-                comma grave, console (the console key of the game's keyboard layout), chords with + \
-                (ctrl+shift+e); name:ms holds a key that long (default 200), wait:ms sleeps (each up to 60000). \
-                dry_run returns the plan and sends nothing. Refused, nothing sent: a bad token, no game window, the \
-                game not in front (unless focus), focus without gameplay or photo mode in quen's state, a key or \
-                chord that acts on Windows (the Windows keys, Alt+Tab, Alt+Esc, Alt+F4, Ctrl+Esc, Ctrl+Shift+Esc, \
-                Ctrl+Alt+any); with needs: focus without quen's in-game package. Failed: focus moved the game in \
-                front but no gameplay or photo mode followed (focused), the game lost the front, or a cancel \
-                part-way (held keys are released).",
+            "description": "Send keys and mouse input to the game's window while it is in front. Tokens: a-z 0-9 \
+                f1-f12 space enter escape tab backspace up down left right insert delete home end pgup pgdn lshift \
+                rshift lctrl rctrl lalt ralt period minus comma grave, console (the layout's console key), mouse \
+                buttons lmb rmb mmb; chords a+b; name:ms holds that long (default 200); wait:ms sleeps (max 60000). \
+                push:w+lshift holds them through later tokens, release:w lets one up, release:all all (any left come \
+                up at the end). move:dx,dy moves the mouse (relative: the camera), move:dx,dy,ms over that time; \
+                wheel:n n wheel notches. dry_run sends nothing. Refused: a bad token, no game window, game not in \
+                front (unless focus), a Windows-acting chord (Alt+Tab, Alt+F4, Ctrl+Alt+any ...); needs: focus \
+                without quen's in-game package. Failed: the game lost the front, or a cancel (held keys are released).",
             "inputSchema": schema(json!({
                 "tokens": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "the keys, chords and waits, in order"},
                 "dry_run": {"type": "boolean", "description": "return the planned events, send nothing"},
