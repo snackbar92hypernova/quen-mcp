@@ -20,7 +20,7 @@ use windows::Win32::Foundation::HWND;
 
 use crate::config::Config;
 use crate::session::{self, Call, Done, Session, Shared};
-use crate::{capture, doctor, game, input, measure, win};
+use crate::{capture, doctor, game, input, win};
 
 /// The selection keys both tools take.
 const SELECT: [&str; 5] = [
@@ -72,7 +72,7 @@ pub fn tools() -> Vec<Value> {
                 good, and the call waits: yes deletes it (deleted), no keeps it in place (kept). Ledger rows stay, \
                 with removed_at and removed_to. Emptied folders go (folders, leftover_folders). missing: true also \
                 marks the rows in capture_usage's missing (removed_to missing). Refused, nothing moved: no \
-                selection, no user_ok, a session live, a journal a dead quen left, quen's PresentMon running, \
+                selection, no user_ok, a session live, a journal a dead quen left, the game running, \
                 another quen holding the game lock. What it couldn't take: left.",
             // Claude Code prompts for this tool on every call, in every permission mode, as for session_launch.
             "_meta": {"anthropic/requiresUserInteraction": true},
@@ -389,15 +389,19 @@ pub(crate) fn clean(session: &mut Session, call: &mut Call, args: &Value) -> Don
             .to_string()
             .into();
     }
-    // Windows' question before a permanent delete takes the focus, and the game pauses without it.
-    if let Some((pid, exe)) = measure::presentmon_running(&config, game::images) {
+    // Windows' question before a permanent delete takes the focus, and the game pauses without it (finding 170).
+    let why = match session::outside(&config.game_exe, None) {
+        Ok(pids) if pids.is_empty() => None,
+        Ok(pids) => Some(format!(
+            "{} runs (pids {pids:?}): a cleanup may open a Windows dialog, which takes the focus, and the game pauses \
+             without it. Close the game first",
+            config.game_exe
+        )),
+        Err(why) => Some(why),
+    };
+    if let Some(why) = why {
         session.release_lock();
-        return format!(
-            "PresentMon {} runs (pid {pid}, a measurement): a cleanup may open a Windows dialog, which takes the \
-             focus; clean once it ends",
-            exe.display()
-        )
-        .into();
+        return why.into();
     }
     let max = (
         recycle_max(&config.capture_root()),
@@ -602,9 +606,9 @@ mod tests {
     }
 
     /// capture_clean on a fake session's data root: refused while the session is live, without a selection or user_ok,
-    /// and with a dead quen's journal. Then (with a stand-in Recycle Bin that takes 9 bytes, and a stand-in user who
-    /// answers Windows' question) the small files go to the bin, the session's logs among them, the bigger one is
-    /// deleted on a yes, the cited one stays unless named, and kept on a no; the rows are marked.
+    /// with a dead quen's journal and while the game runs. Then (with a stand-in Recycle Bin that takes 9 bytes, and a
+    /// stand-in user who answers Windows' question) the small files go to the bin, the session's logs among them, the
+    /// bigger one is deleted on a yes, the cited one stays unless named, and kept on a no; the rows are marked.
     #[test]
     fn clean_takes_what_it_selects_and_marks_the_rows() {
         let fx = crate::game::tests::Fake::new("clean");
@@ -746,6 +750,15 @@ mod tests {
         let why = out["reason"].as_str().unwrap();
         assert!(why.contains("session_recover"), "{out}");
         fs::remove_file(&journal).unwrap(); // this test's own file
+        // Finding 170: the game runs, no session live (the Fake's game is this test binary). The lock is free again.
+        let out = run(&mut session, all.clone());
+        let (why, me) = (
+            out["reason"].as_str().unwrap(),
+            std::process::id().to_string(),
+        );
+        assert!(out["refused"] == true && why.contains(&me), "{out}");
+        assert!(why.contains("the game pauses"), "{out}");
+        assert_eq!(out["state"]["lock"]["free"], true, "{out}");
         assert!(
             root.join(r"s1\f1.png").exists(),
             "the refusals moved nothing"

@@ -1327,8 +1327,16 @@ fn shell_delete_op(path: &Path, flags: u32) -> io::Result<(i32, bool)> {
     Ok((code, op.fAnyOperationsAborted != 0))
 }
 
-/// `GetDriveTypeW`'s fixed drive (in WindowsProgramming, a feature quen doesn't use).
+/// `GetDriveTypeW`'s fixed and network drives (in WindowsProgramming, a feature quen doesn't use).
 const DRIVE_FIXED: u32 = 3;
+const DRIVE_REMOTE: u32 = 4;
+
+/// Whether the drive letter `letter` is a network share's.
+pub fn network_drive(letter: u8) -> bool {
+    let root = [letter.into(), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: a NUL-terminated root path that outlives the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
 
 /// What the Recycle Bin of `path`'s volume takes whole, as the registry says (Explorer's per-volume `MaxCapacity`, MB):
 /// `Ok(None)` when it doesn't say. `Err` where a recycle would delete instead: a drive that isn't fixed (removable and

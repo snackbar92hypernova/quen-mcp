@@ -8,7 +8,8 @@
 //! steps: its windows, restore and rows as they are.
 
 use std::fs;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Component, Path, Prefix};
 use std::time::{Duration, Instant, SystemTime};
 
 use quen_core::input::{Event, GAP_MS, GRAVE, HOLD_MS};
@@ -19,7 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::game::{self, Ctx, Fields, ctx, flag};
 use crate::hands::Hands;
 use crate::session::{self, Call, Done, Session};
-use crate::{doctor, measure, status};
+use crate::{doctor, measure, status, win};
 
 /// The tools a step may call: what a test session's agent calls without the client's prompt (the owner's Q7), sweeps
 /// aside. Never a launch, a save, a hand-over, a cleanup, a memory patch or a ledger write; focus only to the client, as
@@ -64,6 +65,8 @@ const JOB_S: f64 = 300.0;
 /// The longest `wait` step, and the most steps in a plan.
 const WAIT_MAX_S: f64 = 600.0;
 const MAX_STEPS: usize = 200;
+/// The largest `plan_file`, in bytes.
+const FILE_MAX: u64 = 1 << 20;
 /// What a step's tool takes, in seconds, for the estimate: a read is 0.02-0.04 s quen-side (boot 175), a game_frame side
 /// 0.75-0.86 s with its 250 ms settle (boot 190), a load 33.84 s (boot 191's setup), a screenshot under 1 s (inside
 /// those sides); any other verb one channel round trip and its checks, or an ASI export's call (boot 264's journal: three
@@ -100,10 +103,11 @@ pub fn tool() -> Value {
             Rows: start_s (from started), at (UTC); brief: only those not ok. Refused, nothing run: a bad plan or \
             step, a tag taken; unless check (then run_refused), the user's controls, a play session.",
         "inputSchema": game::schema(json!({
-            "plan": {"type": "string", "description": "the plan: JSON text of {tag, setup, steps, teardown, max_s}"},
+            "plan": {"type": "string", "description": "the plan: JSON text of {tag, setup, steps, teardown, max_s}; this or plan_file"},
+            "plan_file": {"type": "string", "description": "instead of plan: the absolute path, on a local drive, of a file holding the same JSON (UTF-8, at most 1 MiB)"},
             "check": {"type": "boolean", "description": "true: check and estimate only, run nothing; also with the user's controls and in a play session"},
             "brief": {"type": "boolean", "description": "true: steps and teardown list only the rows not ok; the result file has every step"},
-        }), &["plan"]),
+        }), &[]),
     })
 }
 
@@ -139,21 +143,56 @@ impl Plan {
     }
 }
 
+/// The plan in `args`, checked ([`parse`]): `plan`, or the text of `plan_file`, whose refusals name its path.
+fn given(args: &Value, schemas: &Value, exec: bool) -> Result<Plan, String> {
+    let path = match (args.get("plan"), args.get("plan_file")) {
+        (Some(plan), None) => return parse(plan, schemas, exec),
+        (None, Some(path)) => path.as_str().ok_or("plan_file must be a string: a path")?,
+        _ => return Err("give exactly one of plan and plan_file".into()),
+    };
+    read(Path::new(path))
+        .and_then(|text| parse(&json!(text), schemas, exec))
+        .map_err(|why| format!("plan_file {path}: {why}"))
+}
+
+/// A `plan_file`'s text, without its BOM (PowerShell 5.1 writes one), or why not, never quoting it. Nothing off this PC
+/// is opened: a share's server would be sent the user's Windows credentials.
+// ponytail: a folder on the way that is a symlink to a share is followed; resolve the path link by link if that matters.
+fn read(path: &Path) -> Result<String, String> {
+    let local = match path.components().next() {
+        Some(Component::Prefix(p)) => {
+            matches!(p.kind(), Prefix::Disk(letter) if !win::network_drive(letter))
+        }
+        _ => false,
+    };
+    if !local || !path.is_absolute() {
+        return Err("not an absolute path on a local drive, like C:\\plans\\a.json".into());
+    }
+    // The link itself, not where it leads.
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a file (a folder or a link)".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(FILE_MAX + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > FILE_MAX {
+        return Err(format!("over {FILE_MAX} bytes"));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "not UTF-8 text")?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
 /// The plan in `v` (JSON text or an object), each step checked against its tool's schema in `schemas` (mcp.rs's
 /// tools) and estimated; `exec`: console lines go as exec verbs (measure_ab's).
-fn parse(v: Option<&Value>, schemas: &Value, exec: bool) -> Result<Plan, String> {
+fn parse(v: &Value, schemas: &Value, exec: bool) -> Result<Plan, String> {
     let plan = match v {
-        Some(Value::String(text)) => {
-            serde_json::from_str(text).map_err(|e| format!("plan: {e}"))?
-        }
-        Some(v @ Value::Object(_)) => v.clone(),
+        Value::String(text) => serde_json::from_str(text).map_err(|e| format!("plan: {e}"))?,
+        Value::Object(_) => v.clone(),
         _ => return Err("plan must be JSON text of {tag, setup, steps, teardown, max_s}".into()),
     };
     let map = plan.as_object().ok_or("plan must be an object")?;
-    let keys = ["tag", "setup", "steps", "teardown", "max_s"];
-    if let Some(key) = map.keys().find(|k| !keys.contains(&k.as_str())) {
-        return Err(format!("plan: unknown key {key:?} (it takes {keys:?})"));
-    }
     let tag = plan["tag"].as_str().filter(|t| {
         (1..=40).contains(&t.len())
             && t.chars()
@@ -162,6 +201,11 @@ fn parse(v: Option<&Value>, schemas: &Value, exec: bool) -> Result<Plan, String>
     let tag = tag
         .ok_or("plan: tag is 1-40 letters, digits, _ and -")?
         .to_string();
+    // After the tag: of a plan_file that is no plan, no key is quoted.
+    let keys = ["tag", "setup", "steps", "teardown", "max_s"];
+    if let Some(key) = map.keys().find(|k| !keys.contains(&k.as_str())) {
+        return Err(format!("plan: unknown key {key:?} (it takes {keys:?})"));
+    }
     let max_s = match plan.get("max_s") {
         None => MAX_S,
         Some(v) => v
@@ -518,7 +562,7 @@ fn run(session: &mut Session, call: &mut Call, args: &Value) -> Result<Fields, D
     let check = flag(args, "check")?;
     let brief = flag(args, "brief")?;
     let (plan, folder, run_refused) = {
-        let cx = ctx(session, args, &["plan", "check", "brief"])?;
+        let cx = ctx(session, args, &["plan", "plan_file", "check", "brief"])?;
         // A check runs nothing, so it answers in a play session and with the user's controls too (boot 370's ask),
         // saying why a run would be refused; the session thread refuses a run with the user's controls first.
         let run_refused = match (cx.live.play, cx.hands) {
@@ -534,7 +578,7 @@ fn run(session: &mut Session, call: &mut Call, args: &Value) -> Result<Fields, D
         }
         let exec = doctor::has_exec(doctor::package_version(cx.config));
         (
-            parse(args.get("plan"), &schemas, exec)?,
+            given(args, &schemas, exec)?,
             measure::captures(&cx),
             run_refused,
         )
@@ -1324,15 +1368,75 @@ mod tests {
                 "{plan}: {out}"
             );
         }
+        // Finding 169: a plan_file, refused the same way, its path named and its text never quoted.
+        let path = |name: &str| fx.dir.join(name).display().to_string();
+        let put = |name: &str, bytes: &[u8]| {
+            fs::write(fx.dir.join(name), bytes).unwrap();
+            path(name)
+        };
+        let good = put(
+            "good.json",
+            br#"{"tag": "f", "steps": [{"world_get": {}}]}"#,
+        );
+        let relative = "good.json".to_string();
+        let share = r"\\127.0.0.1\none\good.json".to_string();
+        let device = format!(r"\\?\{good}");
+        let mut big = b"secret".to_vec();
+        big.resize(FILE_MAX as usize + 1, b' ');
+        for (file, why) in [
+            (relative, "not an absolute path on a local drive"),
+            (share.replace('\\', "/"), "not an absolute path on a local"),
+            (share, "not an absolute path on a local drive"),
+            (device, "not an absolute path on a local drive"),
+            (r"C:good.json".into(), "not an absolute path on a local"),
+            (path("missing.json"), "os error 2"),
+            (fx.dir.display().to_string(), "not a file"),
+            (put("big.json", &big), "over 1048576 bytes"),
+            (put("utf16.json", b"\xff\xfes\0e\0c\0"), "not UTF-8"),
+            (
+                put("bad.json", br#"{"secret": secret}"#),
+                "line 1 column 12",
+            ),
+            (put("other.json", br#"{"secret": "secret"}"#), "tag is"),
+        ] {
+            let out = run(&mut session, json!({"token": "tok", "plan_file": file}));
+            let reason = out["reason"].as_str().unwrap_or_default();
+            assert!(
+                out["refused"] == true && reason.contains(why) && reason.contains(&file),
+                "{file}: {out}"
+            );
+            assert!(!out.to_string().contains("secret"), "{file}: {out}");
+        }
+        for args in [
+            json!({"token": "tok"}),
+            json!({"token": "tok", "plan": "{}", "plan_file": good}),
+            json!({"token": "tok", "plan_file": 7}),
+        ] {
+            let out = run(&mut session, args.clone());
+            let reason = out["reason"].as_str().unwrap_or_default();
+            assert!(
+                out["refused"] == true && reason.contains("plan_file"),
+                "{args}: {out}"
+            );
+        }
         // check: the steps and the estimate, nothing run or written.
         let plan = json!({"tag": "c", "setup": [{"game_settime": {"day": 1, "hour": 2}}],
             "steps": [{"measure_ab": {"tag": "ab", "settle": 2, "secs": 3, "states": [
                 {"label": "A", "actions": [{"cvar": "X/Y", "set": 1}]},
                 {"label": "B", "actions": [{"cvar": "X/Y", "set": 2}]}]}}, {"wait": 1}]});
+        let text = format!("\u{feff}{plan:#}");
         let mut check = args(plan);
         check["check"] = json!(true);
         let out = run(&mut session, check.clone());
         assert_eq!(out["ok"], true, "{out}");
+        // The same plan as a file, laid out otherwise and with a BOM: the same answer, its sha256 too.
+        let file =
+            json!({"token": "tok", "check": true, "plan_file": put("c.json", text.as_bytes())});
+        let from_file = run(&mut session, file);
+        assert!(out["sha256"].is_string(), "{out}");
+        for key in ["ok", "sha256", "steps", "estimate_s"] {
+            assert_eq!(from_file[key], out[key], "{key}: {from_file}");
+        }
         assert!(out.get("run_refused").is_none(), "{out}");
         // settime 0.2, 4 windows of 2 + 3 + 0.5 + the status line's 0.5 s hide, each after the line naming its state
         // (0.5 s for the game's answer, and the 1 s its 3 s needs past the settle), the wait 1; and the plan's
