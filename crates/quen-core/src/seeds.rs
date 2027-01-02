@@ -1,4 +1,5 @@
-//! The REA (Ghidra) seed file, generated from the RE knowledge base (docs/intent.md, "Game knowledge").
+//! The REA (Ghidra) seed file and zword's names CSV, generated from the RE knowledge base (docs/intent.md, "Game
+//! knowledge").
 //!
 //! REA reads `REA_GHIDRA_SEED_FILE`: `address<TAB>kind[<TAB>name]` lines with absolute VAs, kind `function`, `label` or
 //! `code`, names of 1 to 2000 characters without whitespace, at most 1 M entries. The KB keeps RVAs, so VA = RVA +
@@ -7,8 +8,12 @@
 //! REA applies a seed file to whichever exe it opens, so a seed file is made for one build: `names.tsv` names
 //! its build on a `# build:` line ([`Build::of_kb`]), [`seed_file`] refuses an exe of another build, and the file goes
 //! to a path named by the build ([`path`]), which `REA_GHIDRA_SEED_FILE` then names.
+//!
+//! zword takes the same names through its `interop_import`, from the CSV [`zword_csv`] makes. It allows few characters
+//! in a name, so there a name is cleaned and the KB's own text goes into the comment.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +25,9 @@ pub const IMAGE_BASE: u64 = 0x1_4000_0000;
 pub const MAX_NAME: usize = 2000;
 /// The most seeds REA reads.
 pub const MAX_SEEDS: usize = 1_000_000;
+
+/// The longest name [`zword_csv`] makes of a KB name, before what keeps it unique or off a leading digit.
+const ZWORD_NAME: usize = 60;
 
 const TSV_HEADER: [&str; 6] = ["rva", "name", "kind", "confidence", "source", "date"];
 
@@ -103,6 +111,78 @@ pub fn seed_file(names_tsv: &str, exe: &Build) -> Result<String, Error> {
 pub fn path(build: &Build) -> PathBuf {
     let sha: String = build.sha256.chars().take(16).collect();
     Path::new("seeds").join(format!("{}-{sha}.tsv", build.stamp))
+}
+
+/// zword's interop CSV of the named functions and labels of a KB `names.tsv`, refused as [`seed_file`] is. Two comment
+/// lines name the exe and its image base: zword refuses the file for another exe. Rows go by address, each with a
+/// unique [`zword_name`] and the KB's name and confidence as its comment. It goes to [`zword_path`]`(exe)` in the KB.
+pub fn zword_csv(names_tsv: &str, exe: &Build) -> Result<String, Error> {
+    // Its refusals are all this file needs: the build, each cell, duplicates, a label at a function.
+    seed_file(names_tsv, exe)?;
+    let err = |(line, msg)| Error::Tsv { line, msg };
+    let mut rows = Vec::new();
+    for (line, [rva, name, kind, confidence, ..]) in
+        tsv_rows(names_tsv, &TSV_HEADER).map_err(err)?
+    {
+        // A code row never has a name.
+        if !name.is_empty() {
+            let rva = self::rva(rva).map_err(|msg| err((line, msg)))?;
+            rows.push((rva, name, kind, confidence));
+        }
+    }
+    rows.sort_unstable();
+
+    let mut csv = format!(
+        "# zword-binary-id: {}\n# zword-image-base: {IMAGE_BASE:#x}\n\
+         address,name,kind,end,comment,function_comment,prototype,data_type\n",
+        exe.sha256
+    );
+    let mut taken = HashSet::new();
+    for (rva, full, kind, confidence) in rows {
+        let mut name = zword_name(full, rva);
+        // Again while it is taken: an earlier row's own name may look like a suffixed one.
+        while !taken.insert(name.clone()) {
+            name += &format!("_{rva:x}");
+        }
+        let va = IMAGE_BASE + u64::from(rva);
+        let comment = csv_field(&format!("KB [{confidence}]: {full}"));
+        csv += &match kind {
+            "function" => format!("{va:#x},{name},function,,,{comment},,\n"),
+            _ => format!("{va:#x},{name},data,,{comment},,,\n"),
+        };
+    }
+    Ok(csv)
+}
+
+/// Where a build's [`zword_csv`] goes: beside its seed file ([`path`]), ending `.zword.csv`.
+pub fn zword_path(build: &Build) -> PathBuf {
+    path(build).with_extension("zword.csv")
+}
+
+/// A KB name as zword allows it: each run of characters other than ASCII letters, digits and `_$.:@?~<>` becomes one
+/// `_`, none at the ends, at most [`ZWORD_NAME`] characters, then a `_` before a leading digit. A name with nothing
+/// left is `kb_<rva>`.
+fn zword_name(full: &str, rva: u32) -> String {
+    let parts = full.split(|c: char| !(c.is_ascii_alphanumeric() || "_$.:@?~<>".contains(c)));
+    let name = parts.filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    let name = name.join("_");
+    let name = name.trim_matches('_');
+    // ASCII by now, so a byte is a character.
+    let name = name[..name.len().min(ZWORD_NAME)].trim_end_matches('_');
+    match name.as_bytes().first() {
+        None => format!("kb_{rva:x}"),
+        Some(b'0'..=b'9') => format!("_{name}"),
+        Some(_) => name.into(),
+    }
+}
+
+/// A CSV field (RFC 4180): quoted, its quotes doubled, when it holds a comma, a quote or a line break.
+fn csv_field(text: &str) -> String {
+    if text.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.into()
+    }
 }
 
 /// The build a KB `names.tsv` names ([`Build::of_kb`]) and its seeds: a header row of `rva name kind confidence source
@@ -548,5 +628,87 @@ rva\tname\tkind\tconfidence\tsource\tdate\r
         );
         assert_ne!(path(&patched), path(&kb()));
         assert_ne!(path(&update), path(&kb()));
+    }
+
+    const ZWORD_HEADER: &str = "address,name,kind,end,comment,function_comment,prototype,data_type";
+
+    fn zword(rows: &str) -> Result<String, Error> {
+        zword_csv(&format!("{}{HEADER}{rows}", build_line(&kb())), &kb())
+    }
+
+    #[test]
+    fn names_tsv_to_zword_csv() {
+        let rows = [
+            "0x12AB34C\toperator new\tfunction\tO\ttest\t2026-01-01\n",
+            "0x1000\tTable::Lookup (slot 3, \"fast\")\tfunction\tI\ttest\t2026-01-01\n",
+            "0x1000\t\tcode\tO\ttest\t2026-01-01\n",
+            "0x2a0\tg_table, the first\tlabel\tO\ttest\t2026-01-01\n",
+            "0x10\t\tfunction\tO\ttest\t2026-01-01\n",
+        ];
+        let want = format!(
+            "# zword-binary-id: {}\n# zword-image-base: 0x140000000\n{ZWORD_HEADER}\n\
+             0x1400002a0,g_table_the_first,data,,\"KB [O]: g_table, the first\",,,\n\
+             0x140001000,Table::Lookup_slot_3_fast,function,,,\"KB [I]: Table::Lookup (slot 3, \"\"fast\"\")\",,\n\
+             0x1412ab34c,operator_new,function,,,KB [O]: operator new,,\n",
+            kb().sha256
+        );
+        assert_eq!(zword(&rows.concat()).as_deref(), Ok(&want[..]));
+        let reversed: String = rows.into_iter().rev().collect();
+        assert_eq!(zword(&reversed).as_deref(), Ok(&want[..]));
+        assert_eq!(
+            zword_path(&kb()),
+            Path::new("seeds").join(format!("0x0BADF00D-{}.zword.csv", &kb().sha256[..16]))
+        );
+    }
+
+    #[test]
+    fn zword_names_are_cleaned() {
+        let cut = format!("{}_tail", "n".repeat(59));
+        for (full, want) in [
+            ("~Foo<$T>::bar@4?.x_y", "~Foo<$T>::bar@4?.x_y"),
+            (" (a) -- b\u{e9}c / ", "a_b_c"),
+            ("__init", "init"),
+            (&"n".repeat(61), &"n".repeat(60)),
+            (&cut, &"n".repeat(59)),
+            ("3D view", "_3D_view"),
+            ("(--)", "kb_1ab4"),
+            ("_", "kb_1ab4"),
+        ] {
+            assert_eq!(zword_name(full, 0x1AB4), want, "{full:?}");
+        }
+    }
+
+    #[test]
+    fn zword_names_are_unique() {
+        let csv = zword(
+            "0x30\tf-g\tlabel\tO\tt\td\n0x10\tf g\tfunction\tO\tt\td\n\
+             0x20\tf_g_30\tfunction\tO\tt\td\n0x2F\tf+g\tfunction\tO\tt\td\n",
+        )
+        .unwrap();
+        let names: Vec<_> = csv
+            .lines()
+            .skip(3)
+            .map(|l| l.split(',').nth(1).unwrap())
+            .collect();
+        assert_eq!(names, ["f_g", "f_g_30", "f_g_2f", "f_g_30_30"]);
+    }
+
+    #[test]
+    fn a_zword_csv_is_refused_as_a_seed_file_is() {
+        let table = format!("{}{HEADER}", build_line(&kb()));
+        let e = zword_csv(&table, &build(0x1234_5678, b"synthetic update")).unwrap_err();
+        assert!(
+            matches!(&e, Error::Build(msg) if msg.contains("another build")),
+            "{e}"
+        );
+        assert!(matches!(zword_csv(HEADER, &kb()), Err(Error::Build(_))));
+        assert_eq!(
+            zword("0x10\ta\tlabel\tO\tt\td\n0x10\tb\tfunction\tO\tt\td\n"),
+            Err(Error::LabelAtFunction(0x1_4000_0010))
+        );
+        assert!(matches!(
+            zword("0x10\ta\tlabel\tO\tt\td\n0x10\tb\tlabel\tO\tt\td\n"),
+            Err(Error::Duplicate { .. })
+        ));
     }
 }

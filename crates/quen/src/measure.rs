@@ -28,14 +28,16 @@ use crate::win::Job;
 use crate::{channel, doctor, input, status};
 
 /// Images that skew a CPU-bound measurement: builds, and RE analysis (Ghidra's analyzeHeadless
-/// runs as java.exe).
-const BUSY: [&str; 6] = [
+/// runs as java.exe; zword.exe is zword's CLI, which runs only while it works). zword-mcp.exe is not one: its server
+/// idles beside every MCP client.
+const BUSY: [&str; 7] = [
     "cl.exe",
     "link.exe",
     "cargo.exe",
     "rustc.exe",
     "java.exe",
     "wcc_lite.exe",
+    "zword.exe",
 ];
 /// How long PresentMon may run past its window before it is killed (`ini_session.py perf`'s timeout).
 const PRESENTMON_GRACE: Duration = Duration::from_secs(30);
@@ -2822,10 +2824,12 @@ fn main() {
             (4, "analyzeHeadless.bat".into()),
             (5, "java.exe".into()),
             (6, "clang.exe".into()),
+            (7, "zword.exe".into()),
+            (8, "zword-mcp.exe".into()),
         ];
         assert_eq!(
             busy(&running),
-            ["analyzeheadless.bat", "cargo.exe", "java.exe"]
+            ["analyzeheadless.bat", "cargo.exe", "java.exe", "zword.exe"]
         );
         assert!(busy(&[(1, "witcher3.exe".into())]).is_empty());
     }
