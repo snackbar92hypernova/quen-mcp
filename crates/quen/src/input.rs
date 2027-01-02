@@ -7,13 +7,15 @@ use std::io;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use quen_core::input::{Event, GRAVE, describe};
+use quen_core::input::{BUTTON, Event, GRAVE, describe};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MapVirtualKeyExW,
-    SendInput, VIRTUAL_KEY, VK_OEM_3,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    MapVirtualKeyExW, SendInput, VIRTUAL_KEY, VK_OEM_3,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
@@ -120,12 +122,9 @@ pub(crate) fn send(window: HWND, plan: &[Event], stop: &dyn Fn() -> bool) -> Res
             at += 1;
             continue;
         }
-        let run: Vec<(u16, bool)> = plan[at..]
+        let run: Vec<&Event> = plan[at..]
             .iter()
-            .map_while(|e| match e {
-                Event::Key { sc, up, .. } => Some((*sc, *up)),
-                Event::Sleep { .. } => None,
-            })
+            .take_while(|e| !matches!(e, Event::Sleep { .. }))
             .collect();
         let mut why = if stop() {
             Some("stopped (a cancel, or quen shutting down)".to_string())
@@ -143,19 +142,32 @@ pub(crate) fn send(window: HWND, plan: &[Event], stop: &dyn Fn() -> bool) -> Res
                     .then(|| "the game lost the foreground as its keys went out".into())
             });
         }
-        for &(sc, up) in &run[..went] {
+        for e in &run[..went] {
             keys += 1;
-            if !up {
-                held.push(sc);
-            } else if let Some(i) = held.iter().rposition(|&h| h == sc) {
-                held.remove(i);
+            match **e {
+                Event::Key { sc, up: false, .. } => held.push(sc),
+                Event::Key { sc, up: true, .. } => {
+                    if let Some(i) = held.iter().rposition(|&h| h == sc) {
+                        held.remove(i);
+                    }
+                }
+                _ => {}
             }
         }
         if let Some(why) = why {
-            let _ = send_keys(&held.iter().rev().map(|&sc| (sc, true)).collect::<Vec<_>>());
+            let ups: Vec<Event> = held
+                .iter()
+                .rev()
+                .map(|&sc| Event::Key {
+                    name: String::new(),
+                    sc,
+                    up: true,
+                })
+                .collect();
+            let _ = send_keys(&ups.iter().collect::<Vec<_>>());
             let next = plan[at + went..]
                 .iter()
-                .find(|e| matches!(e, Event::Key { .. }))
+                .find(|e| !matches!(e, Event::Sleep { .. }))
                 .map_or("the end".into(), describe);
             let why = format!("{why} before `{next}`; {keys} keys were sent, none is left down");
             return Err(Stopped { why, keys });
@@ -165,28 +177,58 @@ pub(crate) fn send(window: HWND, plan: &[Event], stop: &dyn Fn() -> bool) -> Res
     Ok(())
 }
 
-/// Key events by scancode, marked as quen's, in one SendInput call. Err: how many went out, and why the rest didn't.
-fn send_keys(keys: &[(u16, bool)]) -> Result<(), (usize, String)> {
-    let inputs: Vec<INPUT> = keys
-        .iter()
-        .map(|&(sc, up)| {
-            let mut flags = KEYEVENTF_SCANCODE;
-            if sc > 0xFF {
-                flags |= KEYEVENTF_EXTENDEDKEY;
-            }
-            if up {
-                flags |= KEYEVENTF_KEYUP;
-            }
-            let ki = KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
-                wScan: sc & 0xFF,
+/// Key events by scancode and mouse events (buttons, moves, wheel), marked as quen's, in one SendInput call. Err: how
+/// many went out, and why the rest didn't.
+fn send_keys(events: &[&Event]) -> Result<(), (usize, String)> {
+    let mouse = |flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data as u32,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: MARK,
-            };
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 { ki },
+            },
+        },
+    };
+    let inputs: Vec<INPUT> = events
+        .iter()
+        .filter_map(|e| match **e {
+            Event::Sleep { .. } => None,
+            Event::Mouse { dx, dy, wheel: 0 } => Some(mouse(MOUSEEVENTF_MOVE, dx, dy, 0)),
+            Event::Mouse { wheel, .. } => Some(mouse(MOUSEEVENTF_WHEEL, 0, 0, wheel * 120)),
+            Event::Key { sc, up, .. } if sc > BUTTON => {
+                let flags = match (sc - BUTTON, up) {
+                    (1, false) => MOUSEEVENTF_LEFTDOWN,
+                    (1, true) => MOUSEEVENTF_LEFTUP,
+                    (2, false) => MOUSEEVENTF_RIGHTDOWN,
+                    (2, true) => MOUSEEVENTF_RIGHTUP,
+                    (_, false) => MOUSEEVENTF_MIDDLEDOWN,
+                    (_, true) => MOUSEEVENTF_MIDDLEUP,
+                };
+                Some(mouse(flags, 0, 0, 0))
+            }
+            Event::Key { sc, up, .. } => {
+                let mut flags = KEYEVENTF_SCANCODE;
+                if sc > 0xFF {
+                    flags |= KEYEVENTF_EXTENDEDKEY;
+                }
+                if up {
+                    flags |= KEYEVENTF_KEYUP;
+                }
+                let ki = KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: sc & 0xFF,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: MARK,
+                };
+                Some(INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 { ki },
+                })
             }
         })
         .collect();
@@ -425,7 +467,7 @@ mod tests {
         plan.iter()
             .filter_map(|e| match e {
                 Event::Key { sc, up, .. } => Some((*sc, *up)),
-                Event::Sleep { .. } => None,
+                _ => None,
             })
             .collect()
     }
