@@ -62,7 +62,7 @@ It is deliberately not:
 - **a sandbox.** quen limits what quen itself does. An agent that also has shell or file tools can do anything the user's account can, with or without quen.
 - **for online games.** quen reads and writes the running game's memory. It must never be pointed at a game with anti-cheat.
 - **an installer.** The game, the Witcher Native Bridge, PresentMon, the profilers, ReShade and RenoDX are the user's to install, under their own terms. quen's own installer script installs only quen and its in-game package.
-- **a replacement for the tools beside it.** REA / Ghidra and the RenoDX devkit stay MCP servers of their own; quen records what they find. Profilers are launched by quen, but their analysis stays in their own tools.
+- **a replacement for the tools beside it.** zword, REA / Ghidra and the RenoDX devkit stay MCP servers of their own; quen records what they find. Profilers are launched by quen, but their analysis stays in their own tools.
 - **a game bot.** Keys and console commands exist to reach a test state, not to play.
 - **a colour-grading meter.** Captures aim to be consistent within a comparison, not absolutely accurate; absolute-nits work belongs to the RenoDX devkit.
 - **for several drivers.** One game session at a time, driven by one agent.
@@ -217,11 +217,11 @@ The user also sees when to keep their hands off. The game shows one line of quen
 
 ### Game knowledge
 
-Reverse engineering a game binary is expensive, and its results get lost between sessions. The tool used, REA driving Ghidra, analyses the exe afresh in every session (about 17 minutes for The Witcher 3) and keeps no analysis. quen works with a reverse-engineering knowledge base kept as files in a separate repository, never in this one: tables of function names, hook sites, patches and cvar layouts, each naming the build it was made on, plus notes.
-- Function names from the knowledge base become REA's seed file, so every fresh analysis starts knowing every name found so far.
+Reverse engineering a game binary is expensive, and its results get lost between sessions. REA, driving Ghidra, analyses the exe afresh in every session (about 17 minutes for The Witcher 3) and keeps no analysis; zword takes seconds and keeps its own. quen works with a reverse-engineering knowledge base kept as files in a separate repository, never in this one: tables of function names, hook sites, patches and cvar layouts, each naming the build it was made on, plus notes.
+- Function names from the knowledge base become REA's seed file and a name list zword imports, so every analysis starts knowing every name found so far.
 - REA's answers are kept whole as evidence files under the capture root and indexed in the ledger, keyed by the query and the analysis profile, so an answer already found is read back instead of asked again.
 - The ledger indexes the knowledge base: entities (functions, hooks, patches, shaders) with their addresses per build, links between them, the notes' sections and what each mentions, and claims taken from its tables. `ledger_about` gathers everything known about one entity.
-- Decompiled code never goes into a repository, a note or a ledger text column: the evidence files under the capture root are the one place it is kept.
+- Decompiled code never goes into a repository, a note or a ledger text column: the evidence files under the capture root, and zword's own store, are the places it is kept.
 
 ### Setup and paths
 

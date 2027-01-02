@@ -1,7 +1,7 @@
 # The quen ledger
 
 A SQLite database of game boots and what was learned in them: captures (files on disk, by path and sha256),
-measurements from quen and from other tools (PresentMon, Tracy, Nsight, RenderDoc, the RenoDX devkit, REA / Ghidra,
+measurements from quen and from other tools (PresentMon, Tracy, Nsight, RenderDoc, the RenoDX devkit, zword, REA / Ghidra,
 analysis scripts), and claims with the measurements that support or contradict them. Agents read it with
 `ledger_query`: one `SELECT` or `WITH` statement, positional parameters `?1`, `?2`, … from `params`, on a read-only
 connection with a time limit. They write through `ledger_ingest` (rows of the tables below, by table name),
@@ -54,7 +54,7 @@ quen's agent playbook (the `quen_guide` tool's `playbook` topic, §2) keeps the 
 | the RenoDX devkit | `renodx_devkit` | M |
 | quen's screenshots | `screenshot` | M |
 | RenderDoc | `renderdoc` | M |
-| REA / Ghidra, any disassembler, shader decompilers (DXC, the RenoDX devkit's) (no boot) | `static_re` | static_re |
+| zword, REA / Ghidra, any disassembler, shader decompilers (DXC, the RenoDX devkit's) (no boot) | `static_re` | static_re |
 | live memory reads (`mem_*`, `game_cvar` reads) | `mem` | M |
 | game scripts, mod configs, logs, the game's data files (its bundles, REDkit's depot), read by an agent or quen's data tools | `files` | O |
 
