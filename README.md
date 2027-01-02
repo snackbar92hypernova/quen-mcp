@@ -2,7 +2,7 @@
 
 **An MCP server that lets an AI coding agent drive The Witcher 3 for mod development, testing and troubleshooting: reproducibly, with guard rails, and with a record of every result.**
 
-quen gives an agent (Claude Code, VS Code's agent mode and other MCP clients) the tools to launch the game into a test session, control it, run a mod's own commands, read what the game is doing, capture frames, measure frame times and NPC behaviour, read and patch memory, and fly the camera. Afterwards it puts the game back exactly as it was. Every boot, capture and measurement goes into a local SQLite ledger. Results from the other tools a modder uses (the RenoDX devkit, Nsight, RenderDoc, Tracy, REA / Ghidra) go there too, so a later agent can investigate across all of them.
+quen gives an agent (Claude Code, VS Code's agent mode and other MCP clients) the tools to launch the game into a test session, control it, run a mod's own commands, read what the game is doing, capture frames, measure frame times and NPC behaviour, read and patch memory, and fly the camera. Afterwards it puts the game back exactly as it was. Every boot, capture and measurement goes into a local SQLite ledger. Results from the other tools a modder uses (the RenoDX devkit, Nsight, RenderDoc, Tracy, zword, REA / Ghidra) go there too, so a later agent can investigate across all of them.
 
 > **Status: early access.** quen has been built and tested on one PC: The Witcher 3 5.01 (Steam, DX12), on Windows. Expect rough edges, and config keys that may still change.
 
@@ -14,7 +14,7 @@ quen gives an agent (Claude Code, VS Code's agent mode and other MCP clients) th
   - it switches your mod's options through its own exec functions, without typing into the console;
   - it reads what the game is doing: the NPCs near the player, what's in frame, the game's memory and its data files.
   
-  The evidence sits in one ledger beside the results of REA / Ghidra, the RenoDX devkit, RenderDoc, Nsight and Tracy.
+  The evidence sits in one ledger beside the results of zword, REA / Ghidra, the RenoDX devkit, RenderDoc, Nsight and Tracy.
 - **Testing a mod.**
   - Frame-time A/B comparisons inside one boot, with a verdict.
   - Screenshot sets and camera sweeps that repeat exactly after a change.

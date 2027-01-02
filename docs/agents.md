@@ -1,6 +1,6 @@
 # Agent playbook: quen and the tools beside it
 
-For an agent that drives The Witcher 3 through quen and also uses other tools (the RenoDX devkit, PresentMon, Tracy, Nsight, RenderDoc, REA / Ghidra). MCP servers can't call each other: **you are the hub.** Every result, whichever tool made it, goes into quen's ledger on the boot it came from, so a later agent can investigate across tools.
+For an agent that drives The Witcher 3 through quen and also uses other tools (the RenoDX devkit, PresentMon, Tracy, Nsight, RenderDoc, zword, REA / Ghidra). MCP servers can't call each other: **you are the hub.** Every result, whichever tool made it, goes into quen's ledger on the boot it came from, so a later agent can investigate across tools.
 
 This text is the `quen_guide` tool's `playbook` topic, compiled into the quen you run, so it matches that version. Its `ledger_schema` topic describes every ledger table and view, with example queries. quen's source repository also holds what quen is for and how it works (`docs/intent.md`), the setup guide (`INSTALL.md`) and what quen may do on the PC (`SECURITY.md`).
 
@@ -162,7 +162,7 @@ This text is the `quen_guide` tool's `playbook` topic, compiled into the quen yo
 | How long does a frame take, and did a change move it? | PresentMon (`measure_presentmon`, `measure_ab`) | Where inside the frame the time goes. It has a small overhead, not none; its comparisons hold because both states run under it, A/B/A/B in one boot. |
 | Where does the time go? | Nsight Systems, Nsight Graphics GPU Trace, Tracy (all three through `profiler`) | Timing of the unprofiled game: a profiler boot is its own condition, with ReShade parked. GPU Trace locks the GPU clocks (`clocks_locked_to_base`), so its times are relative. Tracy times only what its hooks mark, and the hooks cost time. |
 | What was drawn, or bound? | RenderDoc (`profiler` `renderdoc:NAME`), the RenoDX devkit; an Nsight Graphics capture's calls, objects and shaders (`profiler` `ngfx-capture:NAME`, then `ngfx_extract`, below) | The frame as the user plays it: the RenderDoc profile turns DLSS RR, path tracing and ray tracing off. Timing: the devkit roughly doubles frame time. `ngfx_extract` gives no per-call GPU times. |
-| What code is this? | REA / Ghidra (static), then `mem_*` and `game_cvar` reads (live) | What the code does at runtime, from the static reading alone: a live check counts only if it tests what the static reading predicts (REA, below). |
+| What code is this? | zword or REA / Ghidra (static), then `mem_*` and `game_cvar` reads (live) | What the code does at runtime, from the static reading alone: a live check counts only if it tests what the static reading predicts (static RE, below). |
 | What does a game file hold, and which files import or name something? | quen's data tools: `data_find`, `data_read`, `data_scan` (below) | What the engine makes of it once loaded: a `mem` read counts as a second method only if it tests what the file predicts. |
 | What does the camera see, where is the ground, is a line clear or walkable? | quen's scene reads: `world_frame`, `world_ground`, `world_ray`, `world_nav` (§1, step 6) | What is drawn or hidden pixel by pixel (a box and three rays stand in for it), a walking route's length. |
 | What is around a point: walkable ground, widths, chokepoints, who is in a walker's way? | quen's `world_map` (§1, step 6) | More than one level per cell, what an obstacle is (heights only), characters other than `world_actors`' positions. |
@@ -179,7 +179,7 @@ This text is the `quen_guide` tool's `playbook` topic, compiled into the quen yo
 | RenoDX devkit | its own MCP server, on a devkit boot | captures, measurements | `renodx_devkit` | M |
 | quen's screenshots | quen: `game_screenshot`; `measure_image` | captures (quen writes them); measurements (`measure_image` writes them; your stats from them too) | `screenshot` | M |
 | RenderDoc | quen: `session_launch` `profiler` `renderdoc:NAME`, then `game_screenshot` `method: "renderdoc"` | captures (quen writes the `.rdc` row), measurements | `renderdoc` | M |
-| REA / Ghidra, any disassembler, shader decompilers (DXC, the RenoDX devkit's), `ngfx_extract`'s shader decoder | its own MCP server, no boot; quen: `ngfx_extract` `shaders` | measurements (`boot_id` null, `extraction_id` when read from an imported REA record), re_refs | `static_re` | static_re |
+| zword, REA / Ghidra, any disassembler, shader decompilers (DXC, the RenoDX devkit's), `ngfx_extract`'s shader decoder | its own MCP server, no boot; quen: `ngfx_extract` `shaders` | measurements (`boot_id` null, `extraction_id` when read from an imported REA record), re_refs | `static_re` | static_re |
 | Live memory: any read of the running game's memory, whichever tool made it (`mem_read` / `mem_scan` / `mem_follow` / `mem_walk` / `mem_find`, `game_cvar` reads, a read-only script of yours) | quen, or you | measurements, re_refs | `mem` | M |
 | Game scripts, mod configs, logs, read by you; the game's data files (its bundles, REDkit's depot), read by you or quen's data tools | you, or quen | measurements | `files` | O |
 | The game's scripts read in the running game: `world_get`, `world_actors`, `world_frame`, `world_ground`, `world_ray`, `world_nav`, `world_map`, quen's actor traces | quen: `measure_trace`, `measure_ab` `trace`; you: the reads | captures (quen writes the trace CSV's row and world_map's files'), measurements (quen writes the trace's) | `game_state` | M |
@@ -412,20 +412,28 @@ Only M, O and static_re count towards proven. Never tag an inference M.
 - **End:** `session_end` replays the journal, then checks NVIDIA's interposer by sha256 and Authenticode (`streamline` in the result). If that check fails, the end says so: tell the user (Steam's Verify integrity of game files restores it).
 - **Rows:** quen writes the capture row (kind `rdc`, method `renderdoc`, under `<capture root>\<boot id>\<tag>.rdc`); numbers you extract go in as measurements, `method_family` renderdoc, `tag` M, with its `capture_id`. Never inject RenderDoc into a quen session by hand: a capture taken outside quen has no boot.
 
-### REA / Ghidra: static RE, then a live cross-check
+### zword and REA / Ghidra: static RE, then a live cross-check
 
 **Static, before any boot:**
 1. **Read the KB first:** `INDEX.md`, then grep `names.tsv`, `hooks.tsv`, `patches.tsv` and `instance_patches.tsv` for the area. If the answer is there with confidence O, cite it (a `re_refs` row) and stop.
    - **Has REA answered it before?** `ledger_about` with the function (`kind` function, `key` its KB name) or `build` (the exe's sha256) and `rva`, and the `operation`. Each extraction it lists is one REA record kept whole in its bundle file (`bundle`, relative to the capture root), found there by `evidence_id`; reading it starts no Ghidra.
    - `exact`: the analysis profile you named (`profile`). `near`: another profile, or none named; the profile's digest covers the Ghidra version, the analysis options and the seed file's path and sha256 (`seeds`). `gone`: the bundle file was removed. `results` over 1: the same query gave different answers. REA's `batch_decompile` records carry their own workflow profile (provider `rea-workflow`, no `analysis_seeds`; its `upstream_analysis_profile` names the Ghidra profile's digest), so with the Ghidra profile named they are `near`, never `exact`.
-2. **Everything is build-pinned:** KB RVAs belong to one game build. The KB is 5.02's (Steam build 26940956), build stamp `0x6B070671`. Check the running build (`quen_doctor`, `games.build_stamp`) before using an RVA. A GOG or updated exe is another build.
-3. **Seed the analysis:** REA's `REA_GHIDRA_SEED_FILE` points at the KB's `seeds.tsv` (VA = RVA + `0x140000000`). Changing it is the user's edit to REA's MCP entry, then a new Claude session.
-4. **Keep one REA server for the whole task.** The first query waits about 17 minutes while Ghidra analyses, using about 23 GB. Don't call `binary_session` for a status check: it returns about 243 KB.
-5. **Never during a timing boot:** Ghidra runs as `java` / `analyzeHeadless`, which `strict: true` refuses and which skews CPU numbers anyway.
-6. **Write back before you report:**
-   - The evidence: `export_evidence_bundle` to `<capture root>\re\<session>\rea-<tag>.json`, then `close_binary` (it clears REA's evidence, which lives in memory), then `ledger_import` with `kind` rea_bundle, that `path` and `rea_version` (or `quen re import <file> --rea-version <v>`). No snapshot: on Windows, REA 6.5.0 replays one only after a real Ghidra call, so the analysis runs anyway.
+2. **Everything is build-pinned:** KB RVAs belong to one game build. The KB is 5.02's (Steam build 26940956), build stamp `0x6B070671`. Check the running build (`quen_doctor`, `games.build_stamp`) before using an RVA. A GOG or updated exe is another build. zword's `binary_id` of an exe is its sha256, the ledger's `games.exe_sha256`.
+3. **zword or REA.** Two MCP servers that read the same exe. On 5.02's witcher3.exe (zword 0.2.7, one PC, 2027-01-02):
+   - **Cost:** zword indexed the exe in 6 s using 191 MB, and its store keeps the index, the names and the decompilations for later sessions. REA analyses again in each server, about 17 minutes and 23 GB.
+   - **Agreement:** 753 of the KB's 754 function starts are function starts in zword too, and its `callers` held all 16 addresses in the caller lists REA gave for 5 functions.
+   - **AVX code:** zword prints an instruction it doesn't model as `__opaque("instruction semantics are not implemented")`; `decompilation.unmodeled_instruction_count` counts them. Over 151 KB functions that was 21% of the pseudocode lines, and 75% of one math-heavy function. zword's `instructions_at` shows those instructions. REA's pseudocode of the same function had float arithmetic and vector intrinsics there.
+   - **Functions in pieces:** 44% of the exe's function table entries are continuation pieces of another function, and zword's `function_at` names the piece, whose `callers` are empty. With `detail: full` a piece has `unwind_fragment` in `evidence`; the function is the nearest earlier start without it (`list_functions`, `from`): right for 120 of 120 pieces sampled.
+4. **The KB's names:**
+   - **zword:** `interop_import` (through `invoke_tool`) with the exe's `binary_id` and, as `file`, the KB's `seeds\<stamp>-<first 16 of the sha256>.zword.csv`, `dry_run` first. The names then show in every answer from that store, with the KB's full text as the comment. zword refuses the file for another exe.
+   - **REA:** its `REA_GHIDRA_SEED_FILE` points at the KB's `seeds.tsv` (VA = RVA + `0x140000000`). Changing it is the user's edit to REA's MCP entry, then a new Claude session.
+5. **Keep one REA server for the whole task.** The first query waits about 17 minutes while Ghidra analyses, using about 23 GB. Don't call `binary_session` for a status check: it returns about 243 KB.
+6. **Never during a timing boot:** Ghidra runs as `java` / `analyzeHeadless`, which `strict: true` refuses and which skews CPU numbers anyway. Of zword, `strict: true` sees only the command line (`zword.exe`): index or `start_sweep` through its MCP server before the boot or after it.
+7. **Write back before you report:**
+   - zword's evidence stays in its store: a `static_re` row's `note` gives the zword version, the RVA and the `artifact_id`. `ledger_import` takes REA bundles only.
+   - REA's evidence: `export_evidence_bundle` to `<capture root>\re\<session>\rea-<tag>.json`, then `close_binary` (it clears REA's evidence, which lives in memory), then `ledger_import` with `kind` rea_bundle, that `path` and `rea_version` (or `quen re import <file> --rea-version <v>`). No snapshot: on Windows, REA 6.5.0 replays one only after a real Ghidra call, so the analysis runs anyway.
    - New names, hook sites and patch definitions (rows for `patches.tsv` or `instance_patches.tsv`) go in `incoming\<session>.tsv` in the KB, plus a note. Never edit `names.tsv` directly.
-   - Decompiled text never goes into a repo, a note or a ledger text column: REA bundles under the capture root are the one place it is kept. Notes cite evidence ids. Nothing of the KB goes into the quen-mcp repo.
+   - Decompiled text never goes into a repo, a note or a ledger text column: REA bundles under the capture root and zword's store are the places it is kept. Notes cite evidence ids. Nothing of the KB goes into the quen-mcp repo.
 
 **Live, in a session:**
 1. **Read only:**
@@ -528,7 +536,7 @@ Only M, O and static_re count towards proven. Never tag an inference M.
 **Example B: a function's identity, static RE + live memory.**
 - **The claim:** "the function at RVA `<rva>` in build `0x6B070671` is `<name>`, which writes `<field>` of `<structure>`". Scope: the build stamp.
 - **Static:**
-  1. KB read first (§2, REA), then a seeded REA analysis.
+  1. KB read first (§2, static RE), then zword or REA with the KB's names.
   2. One `static_re` row (`boot_id` null) and a `re_refs` row to the note.
   3. `ledger_claim` `open` with that id. One family: not proven.
 - **Live, on a boot of that build:**

@@ -945,7 +945,7 @@ pub(crate) fn tools() -> Value {
         "name": "quen_guide",
         "description": "Read-only: quen's own guides, compiled into this binary so they match it, as text. topic \
             playbook (the default): how to run a session, use the tools beside quen (PresentMon, Tracy, Nsight, \
-            RenderDoc, the RenoDX devkit, REA / Ghidra), record their results and prove claims. topic ledger_schema: \
+            RenderDoc, the RenoDX devkit, zword, REA / Ghidra), record their results and prove claims. topic ledger_schema: \
             every ledger table and view, its columns, and example queries. Read the playbook before the first launch, \
             and ledger_schema before writing ledger queries.",
         "inputSchema": {
